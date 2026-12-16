@@ -285,8 +285,12 @@
                    ;; for files modified within the same second.
                    :mod_time [(numeric-modification-time absolute)
                               (:mod-time stat)]})))
-         (sort-by (fn [entry] [(:mod_time entry) (:path entry)]))
-         reverse
+         ;; Newest first; equal modification times fall back to ascending path.
+         (sort (fn [a b]
+                 (let [by-time (compare (:mod_time b) (:mod_time a))]
+                   (if (zero? by-time)
+                     (compare (:path a) (:path b))
+                     by-time))))
          (map :path)
          vec)))
 
