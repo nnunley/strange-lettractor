@@ -1,0 +1,24 @@
+(ns attractor.rt.impl.lg.fs
+  "let-go file system implementation behind attractor.rt.fs."
+  (:refer-clojure :exclude [slurp])
+  (:require [clojure.string :as str] [io :as io] [os :as os]))
+
+(def id :lg)
+
+(defn ls-tree
+  "Sorted relative paths of every file under dir, recursively; empty when
+   dir is missing."
+  [dir]
+  (let [root (str (str/replace dir #"/+$" "") "/")
+        r (os/sh "find" dir "-type" "f")]
+    (if (zero? (:exit r))
+      (->> (str/split (str (:out r)) #"\n")
+           (remove str/blank?)
+           (map #(subs % (count root)))
+           sort)
+      [])))
+
+(defn slurp
+  "Contents of the file at path as a string."
+  [path]
+  (io/slurp path))
