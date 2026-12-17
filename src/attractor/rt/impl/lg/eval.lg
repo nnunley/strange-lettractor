@@ -1,0 +1,30 @@
+(ns attractor.rt.impl.lg.eval
+  "let-go implementation behind attractor.rt.eval: compiles a checked,
+   checkpointed and fully qualified form with let-go's eval. Qualified forms
+   resolve the same in every namespace, so evaluation never switches *ns*
+   (process-global on let-go)."
+  (:require [attractor.rt.impl.portable.eval-subset :as subset]
+            [attractor.rt.error]
+            [attractor.rt.json]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.text]
+            [clojure.set]
+            [clojure.string]))
+
+(def id :lg)
+
+(defn checkpoint!
+  "Throws let-go's Cancelled when the current scope is cancelled: a sleep of
+   0 ms in a cancelled scope throws it."
+  []
+  (when (scope/cancelled?) (scope/sleep 0)))
+
+(def ^:private check-sym 'attractor.rt.impl.lg.eval/checkpoint!)
+
+(defn compile-form
+  "The value of form, which must pass subset/check; throws ex-info with the
+   violation as data before evaluating anything otherwise."
+  [form]
+  (when-let [v (subset/check form)]
+    (throw (ex-info (:message v) v)))
+  (eval (subset/qualify (subset/add-checkpoints form check-sym) #{check-sym})))
