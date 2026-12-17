@@ -32,6 +32,12 @@
     (is (= :error (:status r-syntax)))
     (is (= :syntax_error (:category r-syntax))))
 
+  ;; Input after the last complete form is rejected, never dropped
+  (doseq [code ["1)) (+ 1 2)" "1) (eval 2" "#=(+ 1 2)"]]
+    (let [r (eval/eval-code code)]
+      (is (= :error (:status r)) code)
+      (is (= :syntax_error (:category r)) code)))
+
   ;; Runtime error
   (let [r-runtime (eval/eval-code "(/ 10 0)")]
     (is (= :error (:status r-runtime)))
@@ -71,6 +77,12 @@
       (is (= 1 restored-count))
       (is (some? restored-tool))
       (is (= 100 ((:executor restored-tool) {"a" 10 "b" 10} {}))))))
+
+(deftest tool-code-with-trailing-input-is-rejected
+  (doseq [code ["(fn [args env] 1)] [(eval 1)" "(fn [args env] 1)) (eval 1)" "#=(fn [args env] 1)"]]
+    (let [data (err/try* (eval/make-dynamic-tool "t" "" {} code) nil
+                         (catch :all e (ex-data e)))]
+      (is (= :read-error (:category data)) code))))
 
 (deftest eval-letgo-tool-test
   (let [eval-tool (eval/eval-letgo-tool)]

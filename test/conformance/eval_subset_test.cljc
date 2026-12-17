@@ -275,3 +275,24 @@
           (str (first sample) " expands to " sym))
       (is (not (and (namespace sym) (re-find #"^[A-Z]" (namespace sym))))
           (str (first sample) " expands to " sym)))))
+
+(defn- read-failure [f]
+  (err/try* (f) nil (catch :all e (ex-data e))))
+
+(deftest read-code-reads-every-form-or-rejects
+  (is (= [1 '(+ 2 3) :k] (reval/read-code "1 (+ 2 3) :k")))
+  (is (= [] (reval/read-code "")))
+  (is (= [] (reval/read-code " ;; only a comment\n")))
+  (is (= ['(inc 1)] (reval/read-code "#_(eval 1) (inc 1)")))
+  (testing "unbalanced or trailing input is an error, never dropped"
+    (doseq [code ["1)) (+ 1 2)" "1) (+ 1 2" "(+ 1" "1 ]" ")"]]
+      (is (= :read-error (:category (read-failure #(reval/read-code code)))) code)
+      (is (= :read-error (:category (read-failure #(reval/eval-subset code {})))) code)))
+  (testing "read-eval is off"
+    (is (= :read-error (:category (read-failure #(reval/read-code "#=(+ 1 2)")))))
+    (is (= :read-error (:category (read-failure #(reval/eval-subset "#=(+ 1 2)" {})))))))
+
+(deftest read-errors-keep-the-reader-message
+  (let [data (read-failure #(reval/read-code "(+ 1"))]
+    (is (string? (:message data)))
+    (is (seq (:message data)))))

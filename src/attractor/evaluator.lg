@@ -46,7 +46,7 @@
   (let [opts (or options {}) timeout-ms (max 1 (or (:timeout_ms opts) default-eval-timeout-ms))
         env (or (:env opts) {})
         parsed (err/try*
-                 {:fn (reval/compile-subset (read-string (str "(fn [env] (do " (or code "") "\n))")))}
+                 {:fn (reval/compile-code code)}
                  (catch :all e
                    (if (= :subset-violation (:category (ex-data e)))
                      {:violation (ex-data e)}
@@ -79,7 +79,7 @@
   (cond
     (fn? code) code
     (string? code)
-    (let [forms (read-string (str "[" code "\n]")) form (first forms)]
+    (let [forms (reval/read-code code) form (first forms)]
       (when-not (and (= 1 (count forms)) (seq? form) (= 'fn (first form))
                      (vector? (second form)) (= 2 (count (second form)))
                      (every? symbol? (second form)) (not-any? #{'&} (second form)))

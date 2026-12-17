@@ -40,8 +40,26 @@
   [form]
   (impl/compile-form form))
 
+(defn read-code
+  "Every form in code-string (nil reads as \"\"), as a vector. Throws ex-info
+   with data {:category :read-error :message string}, keeping the reader's
+   message, when the code is malformed, or when it is unbalanced or has
+   input after its last complete form: nothing is silently dropped. Every
+   dialect's implementation must read with read-eval disabled (#= is an
+   error, as on let-go; on the JVM bind *read-eval* to false) and must not
+   evaluate anything while reading."
+  [code-string]
+  (impl/read-code (or code-string "")))
+
+(defn compile-code
+  "code-string read with read-code and compiled as the body of (fn [env] ...);
+   returns that fn. Throws the :read-error or :subset-violation ex-info
+   first; nothing authored runs."
+  [code-string]
+  (compile-subset (list 'fn ['env] (cons 'do (read-code code-string)))))
+
 (defn eval-subset
   "Evaluates code-string, a sequence of forms, as the body of (fn [env] ...)
    applied to env, and returns its value."
   [code-string env]
-  ((compile-subset (read-string (str "(fn [env] (do " (or code-string "") "\n))"))) env))
+  ((compile-code code-string) env))
