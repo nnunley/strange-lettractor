@@ -1,7 +1,8 @@
 (ns attractor.embedded-review
   (:require [clojure.string :as str]
             [attractor.context :as context]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (def max-report-bytes 16384)
 
@@ -20,7 +21,7 @@
                 (strings? (:evidence report)) (seq (:evidence report))
                 (or (= :approve (:verdict report)) (seq (:findings report))))
     (reject! :invalid-report))
-  (when (> (count (bytes (pr-str report))) max-report-bytes)
+  (when (> (count (text/utf8-bytes (pr-str report))) max-report-bytes)
     (reject! :report-too-large))
   report)
 

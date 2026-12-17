@@ -20,7 +20,7 @@
             [attractor.skills :as skills]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]
+            [attractor.rt.text :as rtext]
             [clojure.core :as core]
             [http :as http]
             [io :as io]
@@ -298,7 +298,7 @@
             (fail! :mcp-manifest-invalid {:server_id id :reason :manifest-unreadable
                                          :path manifest-path}))
           {:manifest (parse-manifest! text id manifest-path)
-           :manifest-digest (hash/sha256 text)})))))
+           :manifest-digest (rtext/sha256-hex text)})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Resolution with sticky approvals.
@@ -511,11 +511,11 @@
 
 
 (defn- truncate-output [text max-bytes]
-  (let [size (count (bytes (str text)))]
+  (let [size (count (rtext/utf8-bytes (str text)))]
     (if (<= size max-bytes)
       {:text (str text) :truncated false}
       (let [marker (str "\n" result-truncation-marker)
-            room (max 0 (- max-bytes (count (bytes marker))))]
+            room (max 0 (- max-bytes (count (rtext/utf8-bytes marker))))]
         {:text (str (text/utf8-prefix (str text) room) marker)
          :truncated true}))))
 
@@ -780,7 +780,7 @@
               :tool tool-name
               :revision (str (:revision manifest))
               :manifest-digest (:manifest-digest server-ctx)
-              :args-digest (hash/sha256 (pr-str params))
+              :args-digest (rtext/sha256-hex (pr-str params))
               :timeout-ms (get-in manifest [:limits :timeout-ms])
                      :token-source (:token-env manifest)
                      :token-origin (:origin @(:token-state server-ctx))
@@ -795,13 +795,13 @@
       (let [text (extract-text (:result (:response outcome)))
             empty-label (label-output server-id tool-name (str (:revision manifest))
                                       received-at "")
-            room (max 0 (- max-bytes (count (bytes empty-label))))
+            room (max 0 (- max-bytes (count (rtext/utf8-bytes empty-label))))
             shaped (truncate-output text room)
             labeled (label-output server-id tool-name (str (:revision manifest))
                                   received-at (:text shaped))]
         (swap! (:mcp_evidence @session) conj
                (audit-entry (assoc base
-                                   :result-digest (hash/sha256 (:text shaped))
+                                   :result-digest (rtext/sha256-hex (:text shaped))
                                    :truncated (:truncated shaped)
                                    :status :ok)))
         (if (:raw? opts) (:text shaped) labeled))
@@ -986,7 +986,7 @@
     (assoc resolved :admitted-write-tools writes)))
 
 (defn mcp-config-digest [admitted]
-  (hash/sha256
+  (rtext/sha256-hex
     (pr-str (sort-by first (mapv (fn [entry] [(:server_id entry) (str (:revision entry))
                                               (:manifest-digest entry)])
                                  admitted)))))

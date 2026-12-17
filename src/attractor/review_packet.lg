@@ -1,6 +1,7 @@
 (ns attractor.review-packet
   (:require [attractor.handlers :as handlers] [clojure.string :as str]
-            [io :as io] [os :as os] [json :as json]))
+            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.text :as text]))
 
 (defn- reject! [category]
   (throw (ex-info (str "Review packet: " (name category)) {:category category})))
@@ -19,7 +20,7 @@
         _ (when-not (and (string? root) (not (str/blank? root))
                          (integer? limit) (pos? limit) (integer? max-files) (pos? max-files))
             (reject! :review_configuration_invalid))
-        bounded (fn [s] (when (> (count (bytes s)) limit) (reject! :review_packet_too_large)) s)
+        bounded (fn [s] (when (> (count (text/utf8-bytes s)) limit) (reject! :review_packet_too_large)) s)
         command (fn [cmd]
                   (check!)
                   (let [result (handlers/handle-tool

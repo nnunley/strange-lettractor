@@ -1,10 +1,10 @@
 (ns attractor.retry-after-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]
+                                       [attractor.rt.text :as text]))
 
 (deftest leap-second-http-dates-preserve-the-final-second
-  (let [n (now)
-        fixed (.Add n (- (.Sub n #inst "2016-12-31T23:59:58Z")))]
-    (with-redefs [let-go.core/now (fn [] fixed)]
+  (let [fixed (text/utc-ms 2016 12 31 23 59 58)]
+    (with-redefs [text/now-ms (fn [] fixed)]
       (doseq [date ["Sat, 31 Dec 2016 23:59:60 GMT"
                    "Saturday, 31-Dec-16 23:59:60 GMT"
                    "Sat Dec 31 23:59:60 2016"]]
@@ -14,9 +14,8 @@
                                        {:status 429 :headers {"Retry-After" "Sat, 31 Dec 2016 23:59:61 GMT"}}))))))))
 
 (deftest legacy-date-rollover-compares-the-complete-timestamp
-  (let [n (now)
-        fixed (.Add n (- (.Sub n #inst "2026-06-01T12:00:00Z")))]
-    (with-redefs [let-go.core/now (fn [] fixed)]
+  (let [fixed (text/utc-ms 2026 6 1 12 0 0)]
+    (with-redefs [text/now-ms (fn [] fixed)]
       (doseq [[date future?] [["Monday, 01-Jun-76 11:59:59 GMT" true]
                              ["Monday, 01-Jun-76 12:00:00 GMT" true]
                              ["Monday, 01-Jun-76 12:00:01 GMT" false]

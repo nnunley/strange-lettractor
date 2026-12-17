@@ -3,7 +3,8 @@
             [attractor.llm :as llm] [attractor.agent :as agent] [attractor.profiles :as profiles]
             [attractor.providers :as providers] [attractor.execution :as execution]
             [live.provider-matrix-checks :as checks] [attractor.ids :as ids]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (defn model-for [provider protocol override]
   (or override
@@ -200,7 +201,7 @@
                                    image-client (llm/make-client {:providers {provider (llm/make-provider-adapter provider (assoc adapter-options :transport transport))}
                                                                   :default_provider provider})
                                    r (llm/generate spec nil (assoc opts :client image-client :messages [{:role :user :content [{:kind :text :text "Name the two solid colors in this image from left to right. Reply with only the two lowercase color names separated by a comma."}
-                                                                                                      {:kind :image :image {:data (base64-decode image-fixture-png) :media_type "image/png"}}]}]))]
+                                                                                                      {:kind :image :image {:data (text/base64-decode image-fixture-png) :media_type "image/png"}}]}]))]
                                (err/try* (merge @wire (checks/image-evidence (:text r)))
                                     (catch :all e
                                       (throw (ex-info (ex-message e) (merge (ex-data e) @wire))))))))]

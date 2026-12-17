@@ -9,7 +9,8 @@
    then only good for close!."
   (:require [clojure.string :as str] [clojure.core :as core] [os :as os] [io :as io] [json :as json]
             [attractor.codex.framing :as framing]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (def ^:private max-stderr-bytes 65536)
 (defn- fail! [kind message & [data]]
@@ -44,7 +45,7 @@
               (fail! :stderr-overflow "Child stderr exceeded 64 KiB"))
             (if-let [chunk (core/read-bytes reader 4096)]
               (do
-                (doseq [frame (framing/feed! decoder (seq (bytes chunk)))]
+                (doseq [frame (framing/feed! decoder (seq (text/utf8-bytes chunk)))]
                   (err/try* (on-message (:message frame))
                        (catch :all e (fail! :callback "on-message callback failed" {:cause (str e)}))))
                 (recur))

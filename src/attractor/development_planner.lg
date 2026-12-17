@@ -1,7 +1,8 @@
 (ns attractor.development-planner
   (:require [clojure.string :as str] [json :as json]
             [attractor.llm :as llm]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (defn- reject! [reason]
   (throw (ex-info (str "Development planner: " (name reason))
@@ -52,7 +53,7 @@
   (let [window (:context_window options) reserve (:reserve_tokens options)
         output (get options :max_output_tokens 1024)
         notes (get options :max_notes_tokens 512) calls (get options :max_calls 32)
-        counter (get options :count_tokens #(count (bytes %)))]
+        counter (get options :count_tokens #(count (text/utf8-bytes %)))]
     (when-not (and (integer? window) (pos? window) (integer? reserve)
                   (pos? reserve) (< reserve window)
                   (integer? output) (pos? output) (<= output reserve))

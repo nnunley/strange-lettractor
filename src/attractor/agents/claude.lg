@@ -1,7 +1,8 @@
 (ns attractor.agents.claude
   (:require [attractor.ids :as ids] [attractor.execution :as execution] [clojure.core :as core]
             [clojure.string :as str] [io :as io] [os :as os] [json :as json]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
@@ -39,7 +40,7 @@
                                          :type type :event record} text (assoc :text text)))
                      (catch :all e (fail! :claude-callback "Claude agent event callback failed"))))
         record! (fn [line]
-                  (when (> (count (bytes line)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
+                  (when (> (count (text/utf8-bytes line)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
                   (let [record (err/try* (json/read-json line) (catch :all e (fail! :claude-protocol "Malformed Claude JSON record")))
                         type (get record "type") sid (get record "session_id")]
                     (when-not (and (map? record) (string? type)) (fail! :claude-protocol "Invalid Claude record"))
@@ -87,14 +88,14 @@
             ;; Frame on the last newline rather than on what split leaves behind:
             ;; Java-style split drops a trailing empty string, which would hold
             ;; the final complete record back as if it were unfinished.
-            (let [size (+ total (count (bytes chunk)))
+            (let [size (+ total (count (text/utf8-bytes chunk)))
                   buffer (str pending chunk)
                   cut (str/last-index-of buffer "\n")
                   complete (if cut (subs buffer 0 cut) "")
                   unfinished (if cut (subs buffer (inc cut)) buffer)]
               (when (> size 16777216) (fail! :claude-output-limit "Claude stdout exceeds 16 MiB"))
               (doseq [line (str/split complete #"\n")] (when-not (str/blank? line) (record! line)))
-              (when (> (count (bytes unfinished)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
+              (when (> (count (text/utf8-bytes unfinished)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
               (recur unfinished size))
             (if completed-before-read
               (let [done @completion result (:value done)]

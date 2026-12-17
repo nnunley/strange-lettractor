@@ -12,7 +12,7 @@
             [attractor.url :as url]
             [clojure.core :as core]
             [json :as json]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [net :as net]
             [io :as io]
             [os :as os]
@@ -62,7 +62,7 @@
   "64-hex-char verifier: SHA-256 hex of two crypto-random UUIDs.
    Fixed length by construction (avoids UUID string-format details),
    unreserved charset, ~244 bits of entropy."
-  (hash/sha256 (str (random-uuid) (random-uuid))))
+  (text/sha256-hex (str (random-uuid) (random-uuid))))
 
 (defn- openssl-version-ok? [command]
   (err/try*
@@ -109,7 +109,7 @@
                              (catch :all _
                                (fail! :auth-pkce-unavailable {:reason :challenge-failed})))
                         (openssl-pipeline verifier))
-        standard (err/try* (base64-encode digest-string)
+        standard (err/try* (text/base64-encode digest-string)
                       (catch :all _
                         (fail! :auth-pkce-unavailable {:reason :base64-failed})))]
     (-> standard
@@ -433,9 +433,9 @@
         (let [text (buffer-text piece)
               combined (str (str/join "" chunks) text)]
           (if (or (str/includes? combined "\r\n\r\n")
-                  (>= (count (bytes combined)) max-bytes))
+                  (>= (count (text/utf8-bytes combined)) max-bytes))
             combined
-            (recur (conj chunks text) (count (bytes combined)))))))))
+            (recur (conj chunks text) (count (text/utf8-bytes combined)))))))))
 
 (defn- reason-phrase [status]
   (if (= status 200) "OK" "Bad Request"))
@@ -444,7 +444,7 @@
   (let [body (str text)
         response (str "HTTP/1.0 " status " " (reason-phrase status) "\r\n"
                       "Content-Type: text/plain\r\n"
-                      "Content-Length: " (count (bytes body)) "\r\n"
+                      "Content-Length: " (count (text/utf8-bytes body)) "\r\n"
                       "Connection: close\r\n\r\n" body)]
     (err/try* (net/write! connection response) (catch :all _ nil))
     (err/try* (net/close! connection) (catch :all _ nil))

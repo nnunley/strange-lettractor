@@ -4,7 +4,8 @@
             [io :as io]
             [os :as os]
             [attractor.patch :as patch]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (defn make-environment
   "Construct an execution environment from caller-owned operations.
@@ -78,7 +79,7 @@
   ;; up to 48 bytes. Preserve those raw bytes, then select exactly the first
   ;; 12 bytes before inspecting fixed signature offsets (not rune offsets).
   ;; This identifies formats, not image validity or model format support.
-  (let [prefix (vec (take 12 (bytes (subs raw 0 (min 12 (count raw))))))
+  (let [prefix (vec (take 12 (text/utf8-bytes (subs raw 0 (min 12 (count raw))))))
         starts? (fn [signature]
                   (and (>= (count prefix) (count signature))
                        (= signature (subvec prefix 0 (count signature)))))]
@@ -95,7 +96,7 @@
   (let [raw (io/slurp path)]
     (if-let [media-type (image-media-type raw)]
       {:content (str "Image file (" media-type ").")
-       :image_base64 (base64-encode raw)
+       :image_base64 (text/base64-encode raw)
        :image_media_type media-type}
       (do
         ;; Match capture/valid-source: decoding and re-encoding must preserve

@@ -22,10 +22,10 @@
   '{attractor.agent #{io json os}
    attractor.agents.claude #{io json os}
    attractor.agents.codex #{os}
-   attractor.auth #{hash io json net os}
+   attractor.auth #{io json net os}
    attractor.capture #{io os}
    attractor.cli #{http io os}
-   attractor.co-learning #{hash io json os}
+   attractor.co-learning #{io json os}
    attractor.codex.framing #{io json}
    attractor.codex.transport #{io json os}
    attractor.composition #{io os}
@@ -36,25 +36,23 @@
    attractor.context-discovery #{http io json}
    attractor.context-management #{json}
    attractor.conversations #{io os syscall}
-   attractor.credentials #{hash os}
+   attractor.credentials #{os}
    attractor.credentials.anthropic #{json}
    attractor.credentials.google #{io json os}
    attractor.development-planner #{json}
    attractor.development-workflow #{json}
    attractor.dotenv #{io os}
-   attractor.engine #{io json math os}
+   attractor.engine #{io json os}
    attractor.evaluator #{io json os}
    attractor.execution #{io os}
-   attractor.fan-in-llm #{math}
    attractor.graphviz #{io os}
    attractor.handlers #{io os}
    attractor.harness #{io json os}
    attractor.hub #{async os}
    attractor.hub-http #{json}
    attractor.interviewer #{async term}
-   attractor.llm #{http io json math os}
-   attractor.manifests #{hash}
-   attractor.mcp #{hash http io json os}
+   attractor.llm #{http io json os}
+   attractor.mcp #{http io json os}
    attractor.mcp-client #{http json}
    attractor.model-review #{json}
    attractor.nrepl-client #{bencode net}
@@ -70,13 +68,13 @@
    attractor.schema.resources #{io}
    attractor.schema.trusted-metas #{json}
    attractor.server #{http json os}
-   attractor.skill-eval #{hash io os}
-   attractor.skills #{hash io os}
+   attractor.skill-eval #{io os}
+   attractor.skills #{io os}
    attractor.status #{json}
    attractor.task-runner #{io os}
    attractor.tool-hooks #{io json}
    attractor.tools #{io os}
-   attractor.workflow #{hash io os}})
+   attractor.workflow #{io os}})
 
 (defn- source-files
   "Relative paths (under src/) of every Clojure source file."

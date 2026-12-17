@@ -3,7 +3,7 @@
             [clojure.string :as str]
             [clojure.edn :as edn]
             [clojure.core :as core]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [io :as io]
             [os :as os]
             [json :as json]
@@ -387,7 +387,7 @@
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")
               output ((:executor tool) {:symbol "AAA"} nil)
               entry (last @(:mcp_evidence @session))]
-          (is (<= (count (bytes output)) 8192))
+          (is (<= (count (text/utf8-bytes output)) 8192))
           (is (str/includes? output "[MCP result truncated"))
           (is (true? (:truncated entry))))
         (finally (agent/close-session! session))))))
@@ -1120,7 +1120,7 @@
          :mcp_evidence (atom [])}))
 
 (defn- write-grant [roots id names]
-  {id {:manifest-digest (hash/sha256 (io/slurp (str (:project roots) "/" id "/mcp.edn")))
+  {id {:manifest-digest (text/sha256-hex (io/slurp (str (:project roots) "/" id "/mcp.edn")))
        :tools names}})
 
 (deftest write-tools-require-an-exact-host-grant-before-opening
@@ -1257,9 +1257,9 @@
               :list-dir (fn [_] ["shared" "fallback" "../invalid" "unreadable"])}]
     (is (= [{:id "shared" :revision "1" :description "project"
              :endpoint "https://p.example" :command nil :stdio false
-             :manifest-digest (hash/sha256 project) :root "project"}
+             :manifest-digest (text/sha256-hex project) :root "project"}
             {:id "fallback" :revision "3" :description "fallback"
              :endpoint nil :command ["server"] :stdio true
-             :manifest-digest (hash/sha256 fallback) :root "user"}]
+             :manifest-digest (text/sha256-hex fallback) :root "user"}]
            (mcp/discover opts)))
     (is (= [] (mcp/discover (assoc opts :list-dir nil))))))

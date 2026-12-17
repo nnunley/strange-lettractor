@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]] [clojure.string :as str]
             [clojure.edn :as edn] [attractor.execution :as execution]
             [io :as io] [os :as os]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 ;; SCN-CAL-READ-FILE: native reader classification, not image decoding.
 (def png-base64 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6foAAAAASUVORK5CYII=")
@@ -20,7 +21,7 @@
   (let [{:keys [root env]} (fixture) reader (:read_file env)]
     (try
       (doseq [[path bytes mime]
-              [["actual.txt" (base64-decode png-base64) "image/png"]
+              [["actual.txt" (text/base64-decode png-base64) "image/png"]
                ["jpeg.bin" (byte-array [255 216 255 224 0 1]) "image/jpeg"]
                ["gif87.bin" "GIF87a" "image/gif"]
                ["gif89.bin" "GIF89a" "image/gif"]
@@ -30,8 +31,8 @@
         (let [result (err/try* (reader path 999 0) (catch :all error {:reader-error (str error)}))]
           (is (map? result))
           (is (= mime (:image_media_type result)))
-          (is (= (base64-encode bytes) (:image_base64 result)))
-          (is (= (base64-encode bytes) (base64-encode ((:read_text env) path))))
+          (is (= (text/base64-encode bytes) (:image_base64 result)))
+          (is (= (text/base64-encode bytes) (text/base64-encode ((:read_text env) path))))
           (is (and (string? (:content result)) (pos? (count (:content result)))
                    (< (count (:content result)) 300)))
           (is (= result (edn/read-string (pr-str result))))))

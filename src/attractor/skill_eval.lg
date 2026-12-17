@@ -18,7 +18,7 @@
             [attractor.llm :as llm]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [io :as io]
             [os :as os]
             [attractor.rt.error :as err]))
@@ -109,7 +109,7 @@
 (defn corpus-digest
   "Stable digest over corpus data. Identical corpora compare equal."
   [corpus]
-  (hash/sha256 (pr-str corpus)))
+  (text/sha256-hex (pr-str corpus)))
 
 (defn holdout-tasks
   "The evaluation subset: tasks whose split is holdout, in corpus order."
@@ -188,7 +188,7 @@
 
 (defn- prompt-bytes-of [request]
   (let [text (get-in request [:messages 0 :content])]
-    (if (string? text) (count (bytes text)) 0)))
+    (if (string? text) (count (text/utf8-bytes text)) 0)))
 
 ;; ---------------------------------------------------------------------------
 ;; Single task run.
@@ -432,7 +432,7 @@
   "Stable digest over a report. Wall-clock latency is observed but
    excluded, so reruns compare equal."
   [report]
-  (hash/sha256
+  (text/sha256-hex
     (pr-str (-> report
                 (dissoc :digest)
                 (assoc :runs (mapv #(dissoc % :latency-ms) (:runs report)))))))

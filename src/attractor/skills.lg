@@ -19,7 +19,7 @@
   (:require [attractor.manifests :as manifests]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [io :as io]
             [os :as os]
             [attractor.rt.error :as err]))
@@ -187,7 +187,7 @@
             (fail! :skill-manifest-invalid {:skill_id id :reason :manifest-unreadable
                                            :path manifest-path}))
           (let [{:keys [manifest]} (parse-manifest! text id manifest-path)]
-            {:manifest-digest (hash/sha256 text)
+            {:manifest-digest (text/sha256-hex text)
              :revision (str (:revision manifest))
              :description (:description manifest)}))))))
 
@@ -222,7 +222,7 @@
                                                :path path})
                 (fail! :skill-manifest-invalid {:skill_id id :reason :listed-file-missing
                                                :path path})))
-            (when-not (= sha256 (hash/sha256 content))
+            (when-not (= sha256 (text/sha256-hex content))
               (fail! :skill-digest-mismatch {:skill_id id :path path
                                             :expected sha256}))
             {:path path :content content}))
@@ -235,11 +235,11 @@
     (when (nil? text)
       (fail! :skill-manifest-invalid {:skill_id id :reason :manifest-unreadable
                                      :path manifest-path}))
-    (let [manifest-digest (hash/sha256 text)
+    (let [manifest-digest (text/sha256-hex text)
           {:keys [manifest entries]} (parse-manifest! text id manifest-path)
           file-contents (read-listed-files root id entries read-text file-exists)
           body (assemble-body file-contents)
-          byte-count (count (bytes body))]
+          byte-count (count (text/utf8-bytes body))]
       (when (> byte-count per-skill-max-bytes)
         (fail! :skill-budget-exceeded {:skill_id id :bytes byte-count
                                       :limit per-skill-max-bytes}))
@@ -287,7 +287,7 @@
    the loaded skills. Identical selections compare equal; any revision
    change alters the digest. Bodies are covered by their digests."
   [loaded]
-  (hash/sha256
+  (text/sha256-hex
     (pr-str (sort-by first (mapv (fn [skill] [(:id skill) (str (:revision skill))
                                               (:manifest-digest skill)])
                                  loaded)))))
@@ -329,7 +329,7 @@
                                        read-text file-exists (or approvals {}))
                          ids)
           loaded (mapv :loaded resolved)
-          total (reduce + 0 (map #(count (bytes (render-skill-element %))) loaded))]
+          total (reduce + 0 (map #(count (text/utf8-bytes (render-skill-element %))) loaded))]
       (when (> total total-max-bytes)
         (fail! :skill-budget-exceeded {:skill_ids ids :bytes total :limit total-max-bytes}))
       (let [config-digest (skills-config-digest loaded)]
@@ -386,23 +386,23 @@
    explicit marker instead of silent truncation."
   [roster]
   (let [lines (roster-lines roster)
-        marker-bytes (count (bytes roster-truncation-marker))]
+        marker-bytes (count (text/utf8-bytes roster-truncation-marker))]
     (loop [remaining lines kept [] used 0]
       (if (empty? remaining)
         {:text (str/join "\n" kept) :truncated false :omitted 0}
         (let [line (first remaining)
-              cost (+ (if (seq kept) 1 0) (count (bytes line)))
+              cost (+ (if (seq kept) 1 0) (count (text/utf8-bytes line)))
               tail (rest remaining)]
           (if (> (+ used cost) roster-max-bytes)
             (let [omitted (inc (count tail))
                   suffix (str "\n" roster-truncation-marker
                               " (" omitted " omitted)")
-                  suffix-bytes (count (bytes suffix))
+                  suffix-bytes (count (text/utf8-bytes suffix))
                   trimmed (loop [k kept u used]
                             (if (or (empty? k) (<= (+ u suffix-bytes) roster-max-bytes))
                               k
                               (let [dropped (peek k)
-                                    freed (+ (count (bytes dropped))
+                                    freed (+ (count (text/utf8-bytes dropped))
                                              (if (> (count k) 1) 1 0))]
                                 (recur (pop k) (- u freed)))))]
               {:text (str (str/join "\n" trimmed) suffix)
@@ -424,7 +424,7 @@
                   roster)
    :truncated (:truncated roster-render)
    :omitted (:omitted roster-render)
-   :digest (hash/sha256
+   :digest (text/sha256-hex
              (pr-str (sort-by first
                               (mapv (fn [entry] [(:id entry) (str (:revision entry))
                                                  (:manifest-digest entry)])

@@ -4,7 +4,7 @@
             [json :as json]
             [os :as os]
             [io :as io]
-            [math :as math]
+            [attractor.rt.math :as rmath]
             [http :as http]
             [attractor.context-discovery :as capacity]
             [attractor.models :as models]
@@ -13,7 +13,8 @@
             [attractor.schema.dialects :as schema-dialects]
             [attractor.schema.resources :as schema-resources]
             [attractor.operation-owner :as owner]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (defn- response-header [response header-name]
   (let [headers (or (:headers response) {})
@@ -71,14 +72,23 @@
     (transport options)
     (catch :all e (throw (transport-failure e)))))
 
-(defn- http-date-delay [text]
-  (let [current (.UTC (now))
-        standard (re-matches #"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) GMT" text)
-        legacy (re-matches #"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), ([0-9]{2})-([A-Z][a-z]{2})-([0-9]{2}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) GMT" text)
-        ascii-date (re-matches #"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) ([ 0-9][0-9]) ([0-9]{2}:[0-9]{2}:[0-9]{2}) ([0-9]{4})" text)
+(defn- years-later-ms
+  "ms moved forward by whole calendar years; Feb 29 lands on Mar 1."
+  [ms years]
+  (let [[year month day hour minute second] (text/epoch-ms->utc-fields ms)
+        later (+ year years)]
+    (+ (mod ms 1000)
+       (or (text/utc-ms later month day hour minute second)
+           (text/utc-ms later 3 1 hour minute second)))))
+
+(defn- http-date-delay [date-text]
+  (let [current (text/now-ms)
+        standard (re-matches #"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) GMT" date-text)
+        legacy (re-matches #"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), ([0-9]{2})-([A-Z][a-z]{2})-([0-9]{2}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) GMT" date-text)
+        ascii-date (re-matches #"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) ([ 0-9][0-9]) ([0-9]{2}:[0-9]{2}:[0-9]{2}) ([0-9]{4})" date-text)
         parts (or (when standard (vec (rest standard)))
                   (when legacy
-                    (let [year (.Year current)
+                    (let [year (first (text/epoch-ms->utc-fields current))
                           candidate (+ (* 100 (quot year 100)) (parse-long (get legacy 3)))
                           resolved (if (> candidate (+ year 50)) (- candidate 100) candidate)]
                       [(get legacy 1) (get legacy 2) (str resolved) (get legacy 4)]))
@@ -86,30 +96,15 @@
                                     (get ascii-date 4) (get ascii-date 3)]))]
     (when parts
       (let [[day month year clock] parts
-            months {"Jan" 1 "Feb" 2 "Mar" 3 "Apr" 4 "May" 5 "Jun" 6
-                    "Jul" 7 "Aug" 8 "Sep" 9 "Oct" 10 "Nov" 11 "Dec" 12}
-            m (get months month)
-            d (parse-long day)
-            y (parse-long year)
-            pad (fn [n] (if (< n 10) (str "0" n) (str n)))
-            ;; Validate calendar fields through the runtime's ISO date parser.
-            ;; ISO parsing rejects leap seconds; preserve :60 in the arithmetic
-            ;; below while validating its date using the preceding second.
-            validation-clock (if (= clock "23:59:60") "23:59:59" clock)
-            _ (read-string (str "#inst \"" year "-" (pad m) "-" (pad d) "T" validation-clock "Z\""))
-            previous (dec y)
-            leap? (and (zero? (mod y 4)) (or (not (zero? (mod y 100))) (zero? (mod y 400))))
-            days (+ (* 365 previous) (quot previous 4) (- (quot previous 100))
-                    (quot previous 400) -719162
-                    (get [0 31 59 90 120 151 181 212 243 273 304 334] (dec m))
-                    (if (and leap? (> m 2)) 1 0) (dec d))
-            [hour minute second] (mapv parse-long (str/split clock #":"))
-            target (* 1000 (+ (* days 86400) (* hour 3600) (* minute 60) second))]
+            ;; parse-http-date validates the calendar fields; it keeps 23:59:60.
+            target (text/parse-http-date
+                     (str "Mon, " (if (= 1 (count day)) (str "0" day) day) " " month " " year " " clock " GMT"))]
         ;; A legacy date beyond fifty calendar years denotes the preceding
         ;; century. That date is necessarily past, hence a zero retry delay.
-        (if (and legacy (> target (inst-ms (.AddDate current 50 0 0))))
-          0.0
-          (max 0.0 (/ (- target (inst-ms current)) 1000.0)))))))
+        (when target
+          (if (and legacy (> target (years-later-ms current 50)))
+            0.0
+            (max 0.0 (/ (- target current) 1000.0))))))))
 
 (defn- parse-retry-after [response]
   (when-let [value (response-header response "Retry-After")]
@@ -591,12 +586,12 @@
                       {:category :invalid-request :content_kind data-key})))
     (if (local-file-url? url)
       (let [path (expand-local-path url)]
-        {:data (base64-encode (io/slurp path))
+        {:data (text/base64-encode (io/slurp path))
          :media_type (or media-type (infer-media-type path default-type))})
       (if (some? url)
         {:url url
          :media_type (or media-type (infer-media-type url default-type))}
-        {:data (base64-encode data)
+        {:data (text/base64-encode data)
          :media_type (or media-type default-type)}))))
 
 (defn- unsupported-content! [provider kind]
@@ -816,13 +811,13 @@
              (do
                (when-not (and (string? encoded) (not (empty? encoded)))
                  (invalid-tool-image! :invalid-base64))
-               (err/try* (when-not (= encoded (base64-encode (base64-decode encoded)))
+               (err/try* (when-not (= encoded (text/base64-encode (text/base64-decode encoded)))
                       (invalid-tool-image! :invalid-base64))
                     (catch :all _ (invalid-tool-image! :invalid-base64)))
                encoded)
              (err/try*
                (when (nil? raw) (invalid-tool-image! :invalid-raw-image))
-               (base64-encode raw)
+               (text/base64-encode raw)
                (catch :all _ (invalid-tool-image! :invalid-raw-image))))}))
 
 (defn tool-result-images
@@ -1570,7 +1565,7 @@
        :image (if (= (get source "type") "url")
                 {:url (get source "url")
                  :media_type (get source "media_type")}
-                {:data (base64-decode (or (get source "data") ""))
+                {:data (text/base64-decode (or (get source "data") ""))
                  :media_type (get source "media_type")})})
     "document"
     (let [source (or (get block "source") {})]
@@ -1578,7 +1573,7 @@
        :document (if (= (get source "type") "url")
                    {:url (get source "url")
                     :media_type (get source "media_type")}
-                   {:data (base64-decode (or (get source "data") ""))
+                   {:data (text/base64-decode (or (get source "data") ""))
                     :media_type (get source "media_type")})})
     "tool_use"
     {:kind :tool_call
@@ -1837,7 +1832,7 @@
               mime (get inline "mimeType")
               kind (content-kind-for-media-type mime)]
           [(conj parts {:kind kind
-                        kind {:data (base64-decode (or (get inline "data") ""))
+                        kind {:data (text/base64-decode (or (get inline "data") ""))
                               :media_type mime}})
            calls])
 
@@ -3263,11 +3258,11 @@
   (let [base (double (or (:base_delay policy) 1.0))
         multiplier (double (or (:backoff_multiplier policy) 2.0))
         max-delay (double (or (:max_delay policy) 60.0))
-        calculated (min (* base (math/pow multiplier (double attempt)))
+        calculated (min (* base (rmath/pow multiplier (double attempt)))
                         max-delay)
         jitter-factor (if (= false (:jitter policy))
                         1.0
-                        (+ 0.5 (math/random)))]
+                        (+ 0.5 (rmath/random)))]
     (* calculated jitter-factor)))
 
 (defn retry
@@ -3574,7 +3569,7 @@
       "array" (vector? value)
       "string" (string? value)
       "integer" (and (number? value)
-                     (= (double value) (math/floor (double value))))
+                     (= (double value) (rmath/floor (double value))))
       "number" (number? value)
       "boolean" (or (= value true) (= value false))
       "null" (nil? value)
@@ -3595,7 +3590,7 @@
   ;; them through double, while making integral decimal values hash equally.
   (cond
     (integer? value) (bigint value)
-    (and (number? value) (= (double value) (math/floor (double value)))) (bigint value)
+    (and (number? value) (= (double value) (rmath/floor (double value)))) (bigint value)
     (vector? value) (mapv schema-comparison-value value)
     (map? value) (into {} (map (fn [[key child]] [key (schema-comparison-value child)]) value))
     :else value))

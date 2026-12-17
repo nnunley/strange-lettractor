@@ -7,7 +7,7 @@
             [attractor.workflow :as workflow]
             [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [clojure.walk :as walk]
-            [hash :as hash] [io :as io] [os :as os] [json :as json]
+            [attractor.rt.text :as text] [io :as io] [os :as os] [json :as json]
             [attractor.rt.error :as err]))
 
 (defn- fail! [message & [data]]
@@ -24,7 +24,7 @@
 (defn- write! [path value]
   (let [tmp (str path "." (random-uuid) ".tmp")]
     (let [text (pr-str value)]
-      (ensure! (<= (count (bytes text)) 16777216) "Training journal exceeds 16 MiB")
+      (ensure! (<= (count (text/utf8-bytes text)) 16777216) "Training journal exceeds 16 MiB")
       (io/spit tmp text))
     (os/rename tmp path)
     value))
@@ -34,7 +34,7 @@
     (ensure! (and stat (not (:dir? stat)) (<= (:size stat) limit))
              (str "Missing, non-file or oversized artifact: " path))
     (io/slurp path)))
-(defn- digest [path config] (hash/sha256 (bounded-file path (:max_artifact_bytes config))))
+(defn- digest [path config] (text/sha256-hex (bounded-file path (:max_artifact_bytes config))))
 (defn- environment-state [config]
   (into {} (map (fn [path] [path (digest path config)]) (:environment_files config))))
 
@@ -93,10 +93,10 @@
   (check! options)
   (let [environment-before (environment-state config)
         request (assoc payload :stage (name stage))
-        request (assoc request :request_id (hash/sha256 (workflow/canonical-edn request)))
+        request (assoc request :request_id (text/sha256-hex (workflow/canonical-edn request)))
         input (str prefix ".request.json") output (str prefix ".response.json")
         encoded (json/write-json request)
-        _ (ensure! (<= (count (bytes encoded)) (:max_artifact_bytes config)) "Adapter request exceeds artifact limit")
+        _ (ensure! (<= (count (text/utf8-bytes encoded)) (:max_artifact_bytes config)) "Adapter request exceeds artifact limit")
         _ (io/spit input encoded)
         ;; A unique output name prevents a failed retry from accepting old output.
         fresh-output (str output "." (random-uuid))
@@ -200,7 +200,7 @@
   [raw-config & [raw-options]]
   (let [config (validate-config raw-config) options (or raw-options {})
         root (:root config) state-path (str root "/state.edn") lock (str root "/writer.lock")
-        fingerprint (hash/sha256 (workflow/canonical-edn config))]
+        fingerprint (text/sha256-hex (workflow/canonical-edn config))]
     (mkdir! root)
     (ensure! (= 0 (:exit (os/sh "mkdir" "-m" "700" lock))) "Co-learning run is already owned; recover a stale lock explicitly")
     (try

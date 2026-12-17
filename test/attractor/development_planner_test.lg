@@ -4,7 +4,8 @@
             [attractor.llm :as llm]
             [attractor.development-plan :as plan]
             [attractor.development-planner :as planner]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (def task {:objective "Implement reading"
            :requirements [{:id "R1" :text "Read the requested files"}]
@@ -22,7 +23,7 @@
                   (fn [_] []))]
     {:requests requests :inputs inputs
      :options {:context_window 7000 :reserve_tokens 1200 :max_output_tokens 1000
-               :max_notes_tokens 400 :max_calls 64 :count_tokens #(count (bytes %))
+               :max_notes_tokens 400 :max_calls 64 :count_tokens #(count (text/utf8-bytes %))
                :client (llm/make-client {:providers {"mock" adapter} :default_provider "mock"})}}))
 
 (defn- reason [f] (err/try* (f) nil (catch :all e (:reason (ex-data e)))))

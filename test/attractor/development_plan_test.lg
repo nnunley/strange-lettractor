@@ -1,7 +1,8 @@
 (ns attractor.development-plan-test
   (:require [clojure.test :refer [deftest is]]
             [attractor.development-plan :as plan]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (def root-task
   {:objective "Implement both behaviors"
@@ -87,7 +88,7 @@
 
 (deftest packet-boundaries-and-utf8-estimate-are-explicit
   (let [task (assoc root-task :context "界é")
-        bytes-used (count (bytes (plan/task-packet task)))
+        bytes-used (count (text/utf8-bytes (plan/task-packet task)))
         leaf (fn [_] {:kind :leaf})
         admitted (plan/decompose task leaf {:context_window (+ bytes-used 100) :reserve_tokens 100})]
     (is (= :utf8-byte-estimate (:counter_kind admitted)))

@@ -16,7 +16,8 @@
             [attractor.refiner :as refiner]
             [attractor.operation-owner :as operation-owner]
             [attractor.evaluator :as evaluator]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as rtext]))
 
 ;; Provider-profile tool output limits (raw events keep everything; the
 ;; model sees bounded head/tail content).
@@ -180,7 +181,7 @@
               (recur (rest remaining) docs used)
               (let [document (str "# " path "\n" (read-text path))
                     total (+ used (if (seq docs) 2 0)
-                             (count (bytes document)))]
+                             (count (rtext/utf8-bytes document)))]
                 (if (<= total 32768)
                   (recur (rest remaining)
                          (conj docs document) total)
@@ -189,7 +190,7 @@
                     ;; Keep labels, separators and marker inside the same budget.
                     ;; A single truncated fragment renders identically in prompts
                     ;; and can reclaim space from an exactly-full earlier entry.
-                    [(str (text/utf8-prefix rendered (- 32768 (count (bytes marker))))
+                    [(str (text/utf8-prefix rendered (- 32768 (count (rtext/utf8-bytes marker))))
                           marker)]))))))))))
 
 (defn- valid-metadata-string [value]
