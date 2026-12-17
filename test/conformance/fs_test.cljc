@@ -29,7 +29,7 @@
     (fs/spit path "x")
     (touch! path "2026-06-15T12:34:56.250")
     (let [flags (if (= "darwin" (fs/os-name)) ["-f" "%m"] ["-c" "%Y"])
-          out (:out (apply sh "/usr/bin/stat" (concat flags ["--" path])))
+          out (:out (apply proc/sh "/usr/bin/stat" (concat flags ["--" path])))
           seconds (parse-long (str/trim (str out)))
           ns (:mtime-ns (fs/stat path))]
       (is (= seconds (quot ns 1000000000)))
@@ -107,7 +107,7 @@
     (fs/spit path "x")
     (touch! path "2026-01-15T03:04:05")
     (let [flags (if (= "darwin" (fs/os-name)) ["-f" "%m"] ["-c" "%Y"])
-          seconds (parse-long (str/trim (str (:out (apply sh "/usr/bin/stat" (concat flags ["--" path]))))))
+          seconds (parse-long (str/trim (str (:out (apply proc/sh "/usr/bin/stat" (concat flags ["--" path]))))))
           ns (:mtime-ns (fs/stat path))]
       (is (= seconds (quot ns 1000000000)))
       (is (zero? (rem ns 1000000000))))))
