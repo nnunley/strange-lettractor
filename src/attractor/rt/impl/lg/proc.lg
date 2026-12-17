@@ -54,17 +54,24 @@
 
 (def ^:private wrapper
   "Positional arguments: nonce, env file (or empty), directory (or empty),
-   then the program's argv. A failure before exec prints the nonce line and
-   a message on stderr and exits 127. A program cannot print the nonce
-   first, so that pair never comes from the program itself."
+   then the program's argv. Before exec it checks the directory and that the
+   program exists: a path must be an executable file, and a bare name must
+   name one in a PATH directory (searched by hand: command -v answers a
+   builtin such as echo with its bare name, while exec runs the file on
+   PATH). A failure prints the nonce line and a message on stderr and exits
+   127. A program cannot print the nonce first, so that pair never comes
+   from the program itself."
   (str "fail() { printf '%s\\n%s\\n' \"$n\" \"$1\" >&2; exit 127; }; "
        "n=$1 f=$2 d=$3; shift 3; "
        "if [ -n \"$f\" ]; then . \"$f\" || fail \"cannot load the environment\"; rm -f \"$f\"; fi; "
        "if [ -n \"$d\" ]; then cd \"$d\" 2>/dev/null || fail \"chdir $d: cannot change directory\"; fi; "
        "case $1 in "
        "*/*) { [ -f \"$1\" ] && [ -x \"$1\" ]; } || fail \"$1: no such executable file\" ;; "
-       "*) p=$(command -v \"$1\") && case $p in */*) ;; *) false ;; esac "
-       "|| fail \"$1: executable file not found in \\$PATH\" ;; "
+       "*) p=; o=$IFS; IFS=:; set -f; "
+       "for x in $PATH; do "
+       "if [ -f \"${x:-.}/$1\" ] && [ -x \"${x:-.}/$1\" ]; then p=1; break; fi; done; "
+       "set +f; IFS=$o; "
+       "[ -n \"$p\" ] || fail \"$1: executable file not found in \\$PATH\" ;; "
        "esac; "
        "exec \"$@\""))
 

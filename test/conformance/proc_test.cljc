@@ -4,7 +4,8 @@
             [attractor.rt.env :as env]
             [attractor.rt.error :as err]
             [attractor.rt.proc :as proc]
-            [attractor.rt.scope :as scope]))
+            [attractor.rt.scope :as scope]
+            [attractor.rt.text :as text]))
 
 (deftest sh-returns-exit-out-err
   (let [r (proc/sh "/bin/sh" "-c" "echo hi; echo err >&2; exit 3")]
@@ -13,6 +14,13 @@
 
 (deftest sh-result-is-a-plain-map
   (is (= #{:exit :out :err} (set (keys (proc/sh "/usr/bin/true"))))))
+
+(deftest wrapped-programs-found-on-path
+  ;; Names that are also shell builtins still run the program on PATH.
+  (doseq [opts [{:dir "/tmp"} {:env {"RT_PROC_P" "1"}}]]
+    (is (= {:exit 0 :out "hi\n" :err ""} (proc/sh opts "echo" "hi")) (pr-str opts))
+    (is (= "/tmp\n" (:out (proc/sh {:dir "/tmp"} "pwd"))))
+    (is (= 0 (:exit (proc/sh opts "true"))))))
 
 (deftest sh-dir-env-in
   (let [r (proc/sh {:dir "/tmp" :env {"RT_PROC_X" "1"} :in "abc"}
@@ -66,9 +74,10 @@
 (deftest secrets-stay-out-of-every-argv
   (let [overlay-secret (secret "overlay")]
     (env/setenv! "ATTRACTOR_RT_PROC_OVERLAY_SECRET" overlay-secret)
-    (doseq [extra [{} {:dir "/tmp"}]]
+    (doseq [extra [{:env :secret} {:env :secret :dir "/tmp"} {}]]
       (let [in-secret (secret "in") env-secret (secret "env")
-            opts (merge {:in in-secret :env {"RT_PROC_SECRET" env-secret}} extra)
+            opts (cond-> (assoc extra :in in-secret)
+                   (:env extra) (assoc :env {"RT_PROC_SECRET" env-secret}))
             {:keys [marker table result]} (argv-while-running opts)]
         (is (str/includes? table marker) (str "child seen running " extra))
         (is (= 0 (:exit result)) (str "child finished " extra))
@@ -76,9 +85,11 @@
           (is (not (str/includes? table s)) (str "secret in argv " extra)))))))
 
 (deftest sh-stdin-only-runs-the-program-directly
-  (let [{:keys [marker table]} (argv-while-running {:in "x"})]
-    (is (str/includes? table marker))
-    (is (not (str/includes? table "exec '/bin/sh'")))))
+  (let [{:keys [marker table]} (argv-while-running {:in "x"})
+        line (first (filter #(str/includes? % marker) (str/split-lines table)))]
+    (is (some? line))
+    (is (str/starts-with? (str line) "/bin/sh -c cat >/dev/null; sleep 2 "))
+    (is (not (str/includes? (str line) "attractor-proc-")) "no wrapper nonce")))
 
 (deftest a-program-exiting-127-is-not-a-start-failure
   (doseq [opts [{:dir "/tmp"} {:env {"RT_PROC_Z" "1"}} {:in "x"}]]
@@ -131,9 +142,9 @@
                      #(proc/sh {:in "x"} "/bin/sh" "-c" "cat >/dev/null; sleep 1")
                      #(proc/sh {:dir "/tmp"} "/bin/sleep" "1")])]
     (scope/sleep 100)
-    (let [started (System/currentTimeMillis)]
+    (let [started (text/now-ms)]
       (scope/close! s 5000)
-      (let [elapsed (- (System/currentTimeMillis) started)]
+      (let [elapsed (- (text/now-ms) started)]
         (is (<= 600 elapsed 4000) (str "close! took " elapsed " ms"))))
     (doseq [t tasks]
       (let [[kind r] (deref t 3000 [:timeout])]
