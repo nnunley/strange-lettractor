@@ -9,7 +9,7 @@
             [attractor.task-review-bindings :as task-review-bindings]
             [attractor.interviewer :as interviewer]
             [attractor.hub-http :as hub-http]
-            [http :as http]
+            [attractor.rt.http-server :as http-server]
             [attractor.llm :as llm]
             [attractor.fan-in-llm :as fanin-llm]
             [attractor.agent :as agent]
@@ -671,8 +671,8 @@
 (defn- serve-connected [port remote-port]
   (let [connection (nrepl-client/connect! {:host "127.0.0.1" :port remote-port})]
     (try
-      ;; http/serve blocks and does not expose its bound listener address.
-      ;; Announce the configured endpoint without claiming the bind succeeded.
+      ;; The announcement precedes the bind, so it names the configured
+      ;; endpoint without claiming the bind succeeded.
       (println (str "Starting Attractor HTTP adapter on " port ", attached to hub " remote-port))
       (when-let [[_ host port-text] (re-matches #"(.*):([0-9]+)" port)]
         (if (= 0 (parse-long port-text))
@@ -683,7 +683,11 @@
               (println "Conversation UI requires a loopback listener or local tunnel."))
             (println (str "HTTP API: http://" display-host ":" port-text "/pipelines")))))
       (rio/flush *out*)
-      (http/serve (hub-http/make-handler #(nrepl-client/request! connection %)) port)
+      (let [[_ host port-text] (re-matches #"(.*):([0-9]+)" port)]
+        ;; Blocks until the server stops, as the native http/serve did.
+        (http-server/wait
+          (http-server/start! (hub-http/make-handler #(nrepl-client/request! connection %))
+                              {:host host :port (some-> port-text parse-long)})))
       (finally (nrepl-client/close! connection)))))
 
 (defn cmd-serve [args]

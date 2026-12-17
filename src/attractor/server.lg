@@ -9,7 +9,7 @@
             [attractor.interviewer :as interviewer]
             [attractor.web-interviewer :as web-interviewer]
             [attractor.workflow :as workflow-lib]
-            [http :as http]
+            [attractor.rt.http-server :as http-server]
             [attractor.rt.error :as err]
             [attractor.rt.wait :as wait]
             [attractor.rt.scope :as scope]))
@@ -253,9 +253,10 @@
 (defn event-stream
   "Lazy SSE body for a pipeline: frames for recorded events from `from`, then
    new events as they are recorded, then one `end` frame once the pipeline is
-   terminal or gone. Each element is realized on demand and flushed by the
-   runtime, so a slow or disconnected client never blocks the pipeline; the
-   wait loop stays inside one thunk to avoid nesting a lazy seq per poll."
+   terminal or gone. Each element is realized on demand and flushed by
+   attractor.rt.http-server (a lazy-seq body streams per element), so a slow
+   or disconnected client never blocks the pipeline; the wait loop stays
+   inside one thunk to avoid nesting a lazy seq per poll."
   [pipeline-id from]
   (lazy-seq
     (loop []
@@ -365,6 +366,8 @@
 
 ;; Start HTTP server on specified port (e.g. ":7070")
 (defn start-server [& [port]]
-  (let [p (str (or port ":7070"))]
+  (let [p (str (or port ":7070"))
+        [_ host port-text] (re-matches #"(.*):([0-9]+)" p)]
     (println (str "Attractor HTTP server listening on http://localhost" p))
-    (http/serve app-handler p)))
+    ;; Blocks until the server stops, as the native http/serve did.
+    (http-server/wait (http-server/start! app-handler {:host host :port (some-> port-text parse-long)}))))

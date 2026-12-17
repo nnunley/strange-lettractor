@@ -2,7 +2,7 @@
   (:require [harness.ports :as ports] [clojure.test :refer [deftest is]] [clojure.core :as core] [clojure.string :as str]
             [io :as io] [os :as os] [http :as http] [json :as json]
             [attractor.server :as server] [attractor.handlers :as handlers]
-            [attractor.rt.error :as err]))
+            [attractor.rt.http-server :as http-server]))
 
 ;; SCN-SSE-LIVE COMPLETE
 ;; A client attached to /events before completion receives later ordered
@@ -37,33 +37,32 @@
                       (handlers/register-handler! registry "codergen"
                         (fn [_ _ _ _] (deliver entered true) (deref release 5000 nil) {:status :success}))
                       registry))]
-      (let [serving (core/future (err/try* (http/serve server/app-handler (str "127.0.0.1:" port)) (catch :all _ nil)))]
-        (core/sleep 150)
-        (let [started (json/read-json (:body (http/request {:method :post :url (str base "/pipelines") :body dot})))
-              id (get started "id")]
-          (is (string? id))
-          (is (true? (deref entered 5000 false)) "pipeline is mid-stage when the client attaches")
-          ;; Attach while the slow stage is still running.
-          (let [response (http/request {:url (str base "/pipelines/" id "/events") :as :stream})
-                body (:body response)
-                lines (atom []) reader (core/future (doseq [line (io/line-seq body)] (swap! lines conj line)) :eof)]
-            (is (= 200 (:status response)))
-            (core/sleep 200)
-            (let [early (parse-frames @lines)]
-              (is (some #(= "pipeline.started" (:event %)) early) (pr-str early))
-              (is (not-any? #(= "end" (:event %)) early) "the stream is still open"))
-            (deliver release true)
-            (is (= :eof (deref reader 10000 :still-open)) "connection closes after the terminal frame")
-            (let [frames (parse-frames @lines) events (map :event frames)]
-              (is (= "end" (last events)))
-              (is (some #(= "pipeline.completed" %) events))
-              (is (= (range (dec (count frames))) (map :id (butlast frames))) "ids are consecutive")
-              (is (< (index-of events "pipeline.started") (index-of events "pipeline.completed")))
-              ;; Replay from a cursor: only later events return.
-              (let [replay (http/request {:url (str base "/pipelines/" id "/events") :headers {"Last-Event-ID" "1"}})
-                    replayed (parse-frames (str/split (:body replay) #"\n"))]
-                (is (= 2 (:id (first replayed))))
-                (is (= "end" (:event (last replayed)))))))
-          (is (= 404 (:status (http/request {:url (str base "/pipelines/nope/events")}))))
-          (core/sleep 50)
-          (deref serving 10 nil))))))
+      (let [serving (http-server/start! server/app-handler {:host "127.0.0.1" :port port})]
+        (try
+          (let [started (json/read-json (:body (http/request {:method :post :url (str base "/pipelines") :body dot})))
+                id (get started "id")]
+            (is (string? id))
+            (is (true? (deref entered 5000 false)) "pipeline is mid-stage when the client attaches")
+            ;; Attach while the slow stage is still running.
+            (let [response (http/request {:url (str base "/pipelines/" id "/events") :as :stream})
+                  body (:body response)
+                  lines (atom []) reader (core/future (doseq [line (io/line-seq body)] (swap! lines conj line)) :eof)]
+              (is (= 200 (:status response)))
+              (core/sleep 200)
+              (let [early (parse-frames @lines)]
+                (is (some #(= "pipeline.started" (:event %)) early) (pr-str early))
+                (is (not-any? #(= "end" (:event %)) early) "the stream is still open"))
+              (deliver release true)
+              (is (= :eof (deref reader 10000 :still-open)) "connection closes after the terminal frame")
+              (let [frames (parse-frames @lines) events (map :event frames)]
+                (is (= "end" (last events)))
+                (is (some #(= "pipeline.completed" %) events))
+                (is (= (range (dec (count frames))) (map :id (butlast frames))) "ids are consecutive")
+                (is (< (index-of events "pipeline.started") (index-of events "pipeline.completed")))
+                ;; Replay from a cursor: only later events return.
+                (let [replay (http/request {:url (str base "/pipelines/" id "/events") :headers {"Last-Event-ID" "1"}})
+                      replayed (parse-frames (str/split (:body replay) #"\n"))]
+                  (is (= 2 (:id (first replayed))))
+                  (is (= "end" (:event (last replayed)))))))
+            (is (= 404 (:status (http/request {:url (str base "/pipelines/nope/events")})))))
+        (finally ((:stop! serving))))))))
