@@ -1,0 +1,17 @@
+(ns main
+  "Portability report for src/ outside src/attractor/rt/.
+     lgx portability-report [--edn]
+   Prints debt by namespace and kind with totals; --edn prints the scan map.
+   Informational: exits 0 whatever it finds."
+  (:require [attractor.rt.fs :as fs]
+            [harness.portability :as portability]))
+
+(defn -main [& args]
+  (let [files (for [relative (sort (filter portability/reportable-path? (fs/ls-tree "src")))]
+                {:path relative :text (fs/slurp (str "src/" relative))})
+        debt (portability/scan files)]
+    (println (if (some #{"--edn"} args)
+               (pr-str debt)
+               (portability/report-text debt)))))
+
+(apply -main *command-line-args*)
