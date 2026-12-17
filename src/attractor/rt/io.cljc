@@ -20,7 +20,7 @@
 
    url-encode and url-decode are application/x-www-form-urlencoded
    component coding: a space encodes as +, and + decodes as a space."
-  (:refer-clojure :exclude [flush line-seq read-line])
+  (:refer-clojure :exclude [open read-bytes write! flush close! line-seq read-line])
   (:require #?(:lg [attractor.rt.impl.lg.io :as impl])))
 
 (def implementation impl/id)

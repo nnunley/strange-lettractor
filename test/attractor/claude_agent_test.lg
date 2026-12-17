@@ -2,7 +2,8 @@
   (:require [harness.runtime :as runtime-path]
             [clojure.test :refer [deftest is]] [attractor.agents.claude :as worker]
             [attractor.execution :as execution]
-            [os :as os] [io :as io] [clojure.string :as str] [clojure.core :as core]))
+            [os :as os] [io :as io] [clojure.string :as str] [clojure.core :as core]
+            [attractor.rt.text :as text]))
 (defn opts [scenario]
   {:prompt "literal ' \" $(touch NEVER)\nλ🙂\n" :working_dir (os/cwd)
    :command [(runtime-path/lg-path)
@@ -19,6 +20,28 @@
     (is (= ["héλ🙂"] (mapv :text (filter #(= :text_delta (:type %)) @events))))
     (is (every? #(= :claude (:source %)) @events))
     (is (some #(= "assistant" (get-in % [:event "type"])) @events))))
+(defn- split-bytes [s at]
+  (let [bs (vec (text/utf8-bytes s))]
+    [(byte-array (subvec bs 0 at)) (byte-array (subvec bs at))]))
+(deftest frames-a-character-split-across-chunks
+  ;; The "é" (two bytes) straddles the chunk boundary: framing must join the
+  ;; bytes before decoding, never decode a chunk on its own.
+  (let [frame @#'worker/frame-chunk
+        record "{\"type\":\"stream_event\",\"text\":\"é\"}"
+        at (inc (count (text/utf8-bytes "{\"type\":\"stream_event\",\"text\":\"")))
+        [a b] (split-bytes (str record "\n{\"type\":") at)
+        [complete-a pending-a] (frame @#'worker/empty-pending a)
+        [complete-b pending-b] (frame pending-a b)]
+    (is (nil? complete-a))
+    (is (= at (:size pending-a)))
+    (is (= record complete-b))
+    (is (= "{\"type\":" (@#'worker/pending-text pending-b)))
+    (is (= 8 (:size pending-b)))))
+(deftest frames-several-records-and-keeps-the-tail
+  (let [frame @#'worker/frame-chunk
+        [complete pending] (frame @#'worker/empty-pending (text/utf8-bytes "a\nλ\n\nb"))]
+    (is (= "a\nλ\n" complete))
+    (is (= "b" (@#'worker/pending-text pending)))))
 (deftest native-terminal-failures
   (doseq [[scenario category] [["malformed" :claude-protocol] ["missing" :claude-protocol]
                               ["error" :claude-result] ["nonzero" :claude-exit]

@@ -4,10 +4,49 @@
             [attractor.rt.error :as err]
             [attractor.rt.text :as text]
             [attractor.rt.env :as env]
-            [attractor.rt.fs :as fs]))
+            [attractor.rt.fs :as fs]
+            [attractor.rt.io :as rio]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
+
+;; Byte framing of the stdout stream. Pending bytes after the last newline
+;; are kept as a vector of byte-array pieces plus their total size, so a
+;; chunk never re-copies what is already pending, and only bytes up to a
+;; newline are decoded: a multi-byte character split across reads is joined
+;; before it is decoded.
+(def ^:private empty-pending {:pieces [] :size 0})
+
+(defn- decode-pieces [pieces]
+  (let [buffer (rio/byte-buffer)]
+    (doseq [piece pieces] (rio/buffer-write! buffer piece))
+    (rio/buffer-string buffer)))
+
+(defn- pending-text [pending] (decode-pieces (:pieces pending)))
+
+(defn- last-newline [chunk]
+  (loop [i (dec (count chunk))]
+    (cond (neg? i) nil
+          (= 10 (aget chunk i)) i
+          :else (recur (dec i)))))
+
+(defn- slice
+  "Bytes from (inclusive) to (exclusive) of bs as a new byte array. The vec
+  is load-bearing: let-go's byte-array rejects an empty lazy seq."
+  [bs from to]
+  (byte-array (vec (take (- to from) (drop from bs)))))
+
+(defn- frame-chunk
+  "Appends chunk to pending. Returns [complete pending']: complete is the
+  decoded text before the last newline of pending+chunk (without it), or nil
+  when chunk has no newline; pending' holds the bytes after it."
+  [pending chunk]
+  (if-let [cut (last-newline chunk)]
+    (let [tail (slice chunk (inc cut) (count chunk))]
+      [(decode-pieces (conj (:pieces pending) (slice chunk 0 cut)))
+       (if (pos? (count tail)) {:pieces [tail] :size (count tail)} empty-pending)])
+    [nil {:pieces (conj (:pieces pending) chunk) :size (+ (:size pending) (count chunk))}]))
+
 (defn- checked-sh [& args]
   (let [r (apply proc/sh args)]
     (when-not (= 0 (:exit r)) (fail! :claude-io "Claude agent temporary-file operation failed"))
@@ -79,25 +118,23 @@
         (future (err/try* (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
                      (catch :all e (deliver completion {:error e}))))
         (reset! started true)
-        (loop [pending "" total 0]
+        (loop [pending empty-pending total 0]
           (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
           (when (> (System/currentTimeMillis) deadline) (fail! :timeout "Claude agent timed out"))
           (when (> (or (:size (fs/stat stderr)) 0) 16777216) (fail! :claude-output-limit "Claude stderr exceeds 16 MiB"))
           ;; Observe process completion BEFORE reading EOF: otherwise the child
           ;; can append its last record between EOF and completion observation.
           (let [completed-before-read (realized? completion)]
-          (if-let [chunk (core/read-bytes @reader 4096)]
+          (if-let [chunk (rio/read-bytes @reader 4096)]
             ;; Frame on the last newline rather than on what split leaves behind:
             ;; Java-style split drops a trailing empty string, which would hold
             ;; the final complete record back as if it were unfinished.
-            (let [size (+ total (count (text/utf8-bytes chunk)))
-                  buffer (str pending chunk)
-                  cut (str/last-index-of buffer "\n")
-                  complete (if cut (subs buffer 0 cut) "")
-                  unfinished (if cut (subs buffer (inc cut)) buffer)]
+            (let [size (+ total (count chunk))
+                  [complete unfinished] (frame-chunk pending chunk)]
               (when (> size 16777216) (fail! :claude-output-limit "Claude stdout exceeds 16 MiB"))
-              (doseq [line (str/split complete #"\n")] (when-not (str/blank? line) (record! line)))
-              (when (> (count (text/utf8-bytes unfinished)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
+              (when complete
+                (doseq [line (str/split complete #"\n")] (when-not (str/blank? line) (record! line))))
+              (when (> (:size unfinished) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
               (recur unfinished size))
             (if completed-before-read
               (let [done @completion result (:value done)]
@@ -106,10 +143,11 @@
                 (when (:timed_out result) (fail! :timeout "Claude agent timed out"))
                 (when-not (= 0 (:exit_code result))
                   (let [error-reader (io/open stderr :read)
-                        diagnostic (try (or (core/read-bytes error-reader 4096) "") (finally (io/close! error-reader)))]
+                        diagnostic (try (or (some-> (rio/read-bytes error-reader 4096) text/utf8-string) "")
+                                        (finally (io/close! error-reader)))]
                     (throw (ex-info (str "Claude exited with code " (:exit_code result))
                                    {:category :claude-exit :source :claude :exit_code (:exit_code result) :stderr diagnostic}))))
-                (when-not (str/blank? pending) (fail! :claude-protocol "Truncated Claude JSON record"))
+                (when-not (str/blank? (pending-text pending)) (fail! :claude-protocol "Truncated Claude JSON record"))
                 (when-not @terminal (fail! :claude-protocol "Claude exited without a terminal result"))
                 (emit! :completed @terminal nil)
                 {:job_id job-id :session_id @session-id :text (get @terminal "result") :result @terminal :exit_code 0})

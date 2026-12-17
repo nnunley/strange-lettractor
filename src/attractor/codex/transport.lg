@@ -10,8 +10,8 @@
   (:require [clojure.string :as str] [clojure.core :as core] [attractor.rt.proc :as proc] [io :as io] [json :as json]
             [attractor.codex.framing :as framing]
             [attractor.rt.error :as err]
-            [attractor.rt.text :as text]
-            [attractor.rt.fs :as fs]))
+            [attractor.rt.fs :as fs]
+            [attractor.rt.io :as rio]))
 
 (def ^:private max-stderr-bytes 65536)
 (defn- fail! [kind message & [data]]
@@ -47,9 +47,9 @@
           (let [exited-before-read (some? (fs/stat exit-file))]
             (when (> (or (:size (fs/stat stderr)) 0) max-stderr-bytes)
               (fail! :stderr-overflow "Child stderr exceeded 64 KiB"))
-            (if-let [chunk (core/read-bytes @reader 4096)]
+            (if-let [chunk (rio/read-bytes @reader 4096)]
               (do
-                (doseq [frame (framing/feed! decoder (seq (text/utf8-bytes chunk)))]
+                (doseq [frame (framing/feed! decoder (seq chunk))]
                   (err/try* (on-message (:message frame))
                        (catch :all e (fail! :callback "on-message callback failed" {:cause (str e)}))))
                 (recur))
