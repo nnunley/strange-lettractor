@@ -3,7 +3,7 @@
    reader conditionals live only in fronts, fronts list feature keys in a
    fixed order, portable implementations are host-free, and application
    code requires no host namespaces."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [attractor.rt.fs :as fs]
             [attractor.rt.dialect]))
@@ -110,34 +110,8 @@
 (defn- front-path? [relative]
   (boolean (re-matches #"attractor/rt/[^/]+\.cljc" relative)))
 
-(defn- ns-form-text
-  "Text from the start of the file to its second top-level form."
-  [content]
-  (let [i (str/index-of content "\n(" 1)]
-    (if i (subs content 0 i) content)))
-
-(defn host-requires
-  "Set of host namespace symbols required in the ns form of `content`."
-  [content]
-  (->> (re-seq #"\[([A-Za-z][A-Za-z0-9.\-]*)[\s\]]" (ns-form-text content))
-       (map (comp symbol second))
-       (filter host-namespaces)
-       set))
-
 (defn file-ns [content]
   (some-> (re-find #"\(ns\s+(?:\^\S+\s+)*([^\s()]+)" content) second symbol))
-
-(defn host-requires-by-ns
-  "Namespace symbol -> host requires, for application code (src/ minus
-   src/attractor/rt/) that requires any."
-  []
-  (into (sorted-map)
-        (keep (fn [relative]
-                (when-not (str/starts-with? relative "attractor/rt/")
-                  (let [content (text relative)
-                        hosts (host-requires content)]
-                    (when (seq hosts) [(file-ns content) hosts])))))
-        (source-files)))
 
 (defn- read-token
   "[token next-index] for the token or balanced form starting at i."
@@ -156,6 +130,35 @@
               (if (or (>= j (count s)) (re-find #"[\s()\[\]{}]" (str (nth s j))))
                 [(subs s i j) j]
                 (recur (inc j)))))))
+
+(defn- ns-form-text
+  "Text of the first top-level `(ns ...)` form, wherever it sits after
+   headers or comments; \"\" when there is none."
+  [content]
+  (let [code (code-only content)
+        m (re-find #"(?:^|\n)\(ns[\s^]" code)
+        at (when m (str/index-of code "(ns" (if (str/starts-with? m "\n") (str/index-of code m) 0)))]
+    (if at (first (read-token code at)) "")))
+
+(defn host-requires
+  "Set of host namespace symbols required in the ns form of `content`."
+  [content]
+  (->> (re-seq #"\[([A-Za-z][A-Za-z0-9.\-]*)[\s\]]" (ns-form-text content))
+       (map (comp symbol second))
+       (filter host-namespaces)
+       set))
+
+(defn host-requires-by-ns
+  "Namespace symbol -> host requires, for application code (src/ minus
+   src/attractor/rt/) that requires any."
+  []
+  (into (sorted-map)
+        (keep (fn [relative]
+                (when-not (str/starts-with? relative "attractor/rt/")
+                  (let [content (text relative)
+                        hosts (host-requires content)]
+                    (when (seq hosts) [(file-ns content) hosts])))))
+        (source-files)))
 
 (defn conditional-clauses
   "For each `#?(...)` in `content`, its [key-string value-string] pairs in order."
@@ -178,37 +181,49 @@
                     relative)]
     (is (empty? offenders) (str "reader conditional outside a front: " (vec offenders)))))
 
+(defn front-problems
+  "Problems with the reader conditionals of a front, as strings."
+  [relative content]
+  (concat
+    (for [clauses (conditional-clauses content)
+          :let [ks (map (comp keyword #(subs % 1) first) clauses)
+                positions (map #(get feature-position % -1) ks)]
+          problem [(when-not (every? #(not= -1 %) positions)
+                     (str relative " has an unknown feature key: " (vec ks)))
+                   (when-not (= positions (sort positions))
+                     (str relative " feature keys out of order: " (vec ks)))
+                   (when-not (= (count ks) (count (set ks)))
+                     (str relative " repeats a feature key: " (vec ks)))]
+          :when problem]
+      problem)
+    (for [clauses (conditional-clauses content)
+          [k v] clauses
+          :when (and (= ":default" k)
+                     (not (re-find #"^\[?attractor\.rt\.impl\.portable\." v)))]
+      (str relative " :default names a non-portable namespace: " v))))
+
+(defn portable-problems
+  "Problems with a portable implementation's source, as strings."
+  [relative raw]
+  (let [content (code-only raw)]
+    (remove nil?
+      [(when (str/includes? content "#?") (str relative " has a reader conditional"))
+       (when (seq (host-requires raw)) (str relative " requires a host namespace"))
+       (when (re-find #"(?:^|[^\w.\-])[A-Z][A-Za-z0-9]*/[A-Za-z]" content)
+         (str relative " uses host interop (Class/member)"))
+       (when (re-find #"\(\.[A-Za-z-]" content) (str relative " uses host interop (.method)"))
+       (when (re-find #"\((?:sleep|scope-[a-z!?-]+|read-bytes|bytes|base64-[a-z]+|now)[\s)]" content)
+         (str relative " calls a let-go clojure.core extra"))])))
+
 (deftest front-clauses-ordered-and-known
-  (doseq [relative (source-files)
-          :when (front-path? relative)
-          clauses (conditional-clauses (text relative))]
-    (let [ks (map (comp keyword #(subs % 1) first) clauses)
-          positions (map #(get feature-position % -1) ks)]
-      (is (every? #(not= -1 %) positions) (str relative " has an unknown feature key: " (vec ks)))
-      (is (= positions (sort positions)) (str relative " feature keys out of order: " (vec ks)))
-      (is (= (count ks) (count (set ks))) (str relative " repeats a feature key: " (vec ks))))))
+  (is (empty? (mapcat #(front-problems % (text %)) (filter front-path? (source-files))))))
 
 (deftest default-clause-names-only-portable
-  (doseq [relative (source-files)
-          :when (front-path? relative)
-          clauses (conditional-clauses (text relative))
-          [k v] clauses
-          :when (= ":default" k)]
-    (is (re-find #"^\[?attractor\.rt\.impl\.portable\." v)
-        (str relative " :default names a non-portable namespace: " v))))
+  (is (empty? (mapcat #(front-problems % (text %)) (filter front-path? (source-files))))))
 
 (deftest portable-impls-are-host-free
-  (doseq [relative (source-files)
-          :when (str/starts-with? relative "attractor/rt/impl/portable/")
-          :let [raw (text relative)
-                content (code-only raw)]]
-    (is (not (str/includes? content "#?")) (str relative " has a reader conditional"))
-    (is (empty? (host-requires raw)) (str relative " requires a host namespace"))
-    (is (nil? (re-find #"(?:^|[^\w.\-])[A-Z][A-Za-z0-9]*/[A-Za-z]" content))
-        (str relative " uses host interop (Class/member)"))
-    (is (nil? (re-find #"\(\.[A-Za-z-]" content)) (str relative " uses host interop (.method)"))
-    (is (nil? (re-find #"\((?:sleep|scope-[a-z!?-]+|read-bytes|bytes|base64-[a-z]+|now)[\s)]" content))
-        (str relative " calls a let-go clojure.core extra"))))
+  (is (empty? (mapcat #(portable-problems % (text %))
+                      (filter #(str/starts-with? % "attractor/rt/impl/portable/") (source-files))))))
 
 (deftest app-code-requires-no-host-namespaces
   (let [actual (host-requires-by-ns)
@@ -216,3 +231,26 @@
         stale (into (sorted-map) (remove (fn [[k v]] (= v (get actual k))) pending-host-requires))]
     (is (empty? missing) (str "host requires not in pending-host-requires: " missing))
     (is (empty? stale) (str "stale pending-host-requires entries (already migrated): " stale))))
+
+(deftest lint-helpers-detect-violations
+  (testing "a header before the ns form does not hide host requires"
+    (is (= '#{os json} (host-requires ";; header\n;; (ns decoy [io :as io])\n(ns foo (:require [os :as os]\n [json :as json]))\n(defn f [])")))
+    (is (= '#{os} (host-requires "#!/usr/bin/env lg\n(ns ^:x foo \"doc (\" (:require [os]))")))
+    (is (= #{} (host-requires "(ns foo (:require [clojure.string :as str]))\n(defn f [] [os :as os])"))))
+  (testing "front clause rules"
+    (is (empty? (front-problems "f.cljc" "(ns f (:require #?(:lg [a :as b] :default [attractor.rt.impl.portable.f :as b])))")))
+    (is (some #(str/includes? % "non-portable")
+              (front-problems "f.cljc" "#?(:lg [a] :default [attractor.rt.impl.lg.f :as i])")))
+    (is (some #(str/includes? % "out of order")
+              (front-problems "f.cljc" "#?(:default [attractor.rt.impl.portable.f] :lg [a])")))
+    (is (some #(str/includes? % "unknown feature key")
+              (front-problems "f.cljc" "#?(:cljs [a] :lg [b])")))
+    (is (some #(str/includes? % "repeats")
+              (front-problems "f.cljc" "#?(:lg [a] :lg [b])"))))
+  (testing "portable implementation rules"
+    (is (empty? (portable-problems "p.lg" "(ns p (:require [clojure.string :as str]))\n(defn f [x] (str/trim x))")))
+    (is (some #(str/includes? % "Class/member") (portable-problems "p.lg" "(ns p)\n(defn f [] (Math/abs -1))")))
+    (is (some #(str/includes? % ".method") (portable-problems "p.lg" "(ns p)\n(defn f [x] (.length x))")))
+    (is (some #(str/includes? % "host namespace") (portable-problems "p.lg" ";; h\n(ns p (:require [os :as os]))")))
+    (is (some #(str/includes? % "reader conditional") (portable-problems "p.lg" "(ns p)\n(def x #?(:lg 1))")))
+    (is (some #(str/includes? % "extra") (portable-problems "p.lg" "(ns p)\n(defn f [] (sleep 10))")))))
