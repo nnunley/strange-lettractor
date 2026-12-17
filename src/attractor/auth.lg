@@ -11,10 +11,10 @@
   (:require [clojure.string :as str]
             [attractor.url :as url]
             [clojure.core :as core]
-            [json :as json]
+            [attractor.rt.io :as rio]
             [attractor.rt.text :as text]
             [net :as net]
-            [io :as io]
+            [attractor.rt.json :as rjson]
             [attractor.context-discovery :as capacity]
             [attractor.rt.error :as err]
             [attractor.rt.env :as env]
@@ -242,7 +242,7 @@
                     :url well-known
                     :headers {"accept" "application/json"}}
                    (:timeout-ms opts))
-        body (err/try* (json/read-json (str (:body response)))
+        body (err/try* (rjson/read (str (:body response)))
                   (catch :all _
                     (fail! :auth-discovery-failed {:reason :metadata-not-json})))]
     (when-not (map? body)
@@ -274,7 +274,7 @@
                            (:timeout-ms opts))
                          (catch :all _ nil))
               body (when (and (some? response) (= 200 (:status response)))
-                     (err/try* (json/read-json (str (:body response)))
+                     (err/try* (rjson/read (str (:body response)))
                           (catch :all _ nil)))]
           (if (map? body)
             body
@@ -334,14 +334,14 @@
   (let [response (bounded-call
                    transport
                    {:method :post :url registration-url
-                    :body (json/write-json metadata)
+                    :body (rjson/write metadata)
                     :headers {"content-type" "application/json"
                               "accept" "application/json"}}
                    (:timeout-ms opts))]
     (when-not (contains? #{200 201} (:status response))
       (fail! :auth-registration-failed {:reason :registration-rejected
                                         :status (:status response)}))
-    (let [body (err/try* (json/read-json (str (:body response)))
+    (let [body (err/try* (rjson/read (str (:body response)))
                     (catch :all _
                       (fail! :auth-registration-failed {:reason :registration-malformed})))]
       (when-not (map? body)
@@ -382,7 +382,7 @@
                               "accept" "application/json"}
                     :body form}
                    (:timeout-ms opts))
-        body (err/try* (json/read-json (str (:body response)))
+        body (err/try* (rjson/read (str (:body response)))
                   (catch :all _
                     (fail! :auth-exchange-failed {:reason :exchange-malformed})))]
     (when-not (map? body)
@@ -421,9 +421,9 @@
        (subs s (+ idx (count sep)))])))
 
 (defn- buffer-text [bytes]
-  (let [buffer (io/buffer)]
-    (.Write buffer bytes)
-    (io/buffer-str buffer)))
+  (let [buffer (rio/byte-buffer)]
+    (rio/buffer-write! buffer bytes)
+    (rio/buffer-string buffer)))
 
 (defn- read-request-text [connection max-bytes]
   (loop [chunks [] total 0]

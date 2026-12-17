@@ -1,6 +1,6 @@
 (ns attractor.codex.framing
-  (:require [io :as io]
-            [json :as json]
+  (:require [attractor.rt.io :as rio]
+            [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]))
 
 (defn- protocol-error [kind message]
@@ -43,10 +43,10 @@
 (defn- parse-frame [data]
   (when-not (valid-utf8? data)
     (throw (protocol-error :invalid-utf8 "Frame contains invalid UTF-8")))
-  (let [buffer (io/buffer)
-        _ (.Write buffer (byte-array data))
-        raw (io/buffer-str buffer)
-        message (err/try* (json/read-json raw)
+  (let [buffer (rio/byte-buffer)
+        _ (rio/buffer-write! buffer (byte-array data))
+        raw (rio/buffer-string buffer)
+        message (err/try* (rjson/read raw)
                      (catch :all e
                        (throw (protocol-error :invalid-json "Frame is not valid JSON"))))]
     (when-not (map? message)

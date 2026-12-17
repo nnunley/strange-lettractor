@@ -21,7 +21,7 @@
             [clojure.core :as core]
             [clojure.string :as str]
             [http :as http]
-            [json :as json]
+            [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]))
 
 (def default-timeout-ms 10000)
@@ -195,7 +195,7 @@
     (not notify?) (assoc :id id)))
 
 (defn- parse-rpc-text [text]
-  (let [message (err/try* (json/read-json (str text))
+  (let [message (err/try* (rjson/read (str text))
                      (catch :all _
                        (fail! :mcp-protocol-error {:reason :malformed-json})))]
     (when-not (map? message)
@@ -243,7 +243,7 @@
 (defn- post-request [handle method params]
   (let [state @handle
         request-id (swap! (:next-id state) inc)
-        body-text (json/write-json (rpc-envelope method params request-id false))
+        body-text (rjson/write (rpc-envelope method params request-id false))
         headers (cond-> (merge {"content-type" "application/json"
                                   "accept" "application/json, text/event-stream"}
                                  (:headers state))
@@ -256,7 +256,7 @@
           (fail! :mcp-auth-failed {:url (:endpoint state)})
 
           (= 400 status)
-          (let [parsed (err/try* (json/read-json (str body)) (catch :all _ nil))]
+          (let [parsed (err/try* (rjson/read (str body)) (catch :all _ nil))]
             (if (and (map? parsed) (map? (get parsed "error")))
               (fail! :mcp-request-error {:code (get-in parsed ["error" "code"])
                                         :message (get-in parsed ["error" "message"])})
@@ -274,7 +274,7 @@
 
 (defn- post-notification [handle method params]
   (let [state @handle
-        body-text (json/write-json (rpc-envelope method params nil true))
+        body-text (rjson/write (rpc-envelope method params nil true))
         headers (cond-> (merge {"content-type" "application/json"
                                   "accept" "application/json, text/event-stream"}
                                  (:headers state))
@@ -319,7 +319,7 @@
    handle legacy, and sends notifications/initialized."
   (let [state @handle
         request-id (swap! (:next-id state) inc)
-        body-text (json/write-json (rpc-envelope "initialize"
+        body-text (rjson/write (rpc-envelope "initialize"
                                                  {:protocolVersion modern-protocol-version
                                                   :capabilities {}
                                                   :clientInfo {:name "attractor" :version "0"}}

@@ -1,9 +1,9 @@
 (ns attractor.llm
   (:require [attractor.ids :as ids] [clojure.string :as str]
             [clojure.core :as core]
-            [json :as json]
+            [attractor.rt.io :as rio]
             [attractor.rt.env :as env]
-            [io :as io]
+            [attractor.rt.json :as rjson]
             [attractor.rt.math :as rmath]
             [http :as http]
             [attractor.context-discovery :as capacity]
@@ -119,7 +119,7 @@
 
 (defn- error-body-map [body]
   (err/try*
-    (if (map? body) body (json/read-json (str body)))
+    (if (map? body) body (rjson/read (str body)))
     (catch :all _ nil)))
 
 (defn- error-field [body-map key]
@@ -216,7 +216,7 @@
   "Parse a provider's non-streaming success body, raising a normalized
    malformed-body error unless it is a JSON object."
   [provider body-text]
-  (let [parsed (err/try* (json/read-json (str body-text))
+  (let [parsed (err/try* (rjson/read (str body-text))
                     (catch :all e
                       (throw (malformed-body-error provider body-text e))))]
     (if (map? parsed)
@@ -267,7 +267,7 @@
             status (:status resp)
             body-str (str (:body resp))]
         (if (= status 200)
-          (let [body-map (json/read-json body-str)
+          (let [body-map (rjson/read body-str)
                 data (or (get body-map "data") (get body-map "models") [])
                 models (mapv (fn [m]
                                (let [id (if (map? m)
@@ -444,7 +444,7 @@
             supplied-arguments (get function-data "arguments")
             raw-arguments (if arguments-present? supplied-arguments "{}")
             arguments (if (string? raw-arguments)
-                        (err/try* (json/read-json raw-arguments)
+                        (err/try* (rjson/read raw-arguments)
                              ;; Preserve malformed provider output so the tool
                              ;; execution layer can return an error result. An
                              ;; empty map could pass a permissive schema and
@@ -774,7 +774,7 @@
 (defn- provider-tool-result-content [content]
   (if (string? content)
     content
-    (json/write-json (json-safe content))))
+    (rjson/write (json-safe content))))
 
 (defn- invalid-tool-image! [reason]
   (throw (ex-info "Invalid tool result image"
@@ -1013,7 +1013,7 @@
 (defn- schema-instruction [request]
   (when-let [schema (structured-schema request)]
     (str "Return only valid JSON matching this JSON Schema: "
-         (json/write-json (json-safe schema)))))
+         (rjson/write (json-safe schema)))))
 
 (defn- gemini-25-thinking-budget [model effort]
   ;; Our portable policy for Gemini 2.5: these are valid token budgets, not
@@ -1086,7 +1086,7 @@
                     {:type "function_call"
                      :call_id (or (:id call) (get call "id"))
                      :name (or (:name call) (get call "name"))
-                     :arguments (json/write-json
+                     :arguments (rjson/write
                                   (json-safe
                                     (or (:arguments call)
                                         (get call "arguments") {})))})
@@ -1235,7 +1235,7 @@
                                :function
                                {:name (or (:name call) (get call "name"))
                                 :arguments
-                                (json/write-json
+                                (rjson/write
                                   (json-safe
                                     (or (:arguments call)
                                         (get call "arguments") {})))}})
@@ -1292,7 +1292,7 @@
                (transport-request-options
                  request
                  {:method :post :url url :headers headers
-                  :body (json/write-json payload)}))
+                  :body (rjson/write payload)}))
         status (:status resp)
         body-str (str (:body resp))]
     (if (and (number? status) (not= status 200))
@@ -1407,7 +1407,7 @@
                (transport-request-options
                  request
                  {:method :post :url url :headers headers
-                  :body (json/write-json (json-safe payload))}))
+                  :body (rjson/write (json-safe payload))}))
         status (:status resp)
         body-str (str (:body resp))]
     (if (and (number? status) (not= status 200))
@@ -1637,7 +1637,7 @@
                        {:method :post
                         :url url
                         :headers headers
-                        :body (json/write-json (json-safe payload))}))
+                        :body (rjson/write (json-safe payload))}))
               status (:status resp)
               body-str (str (:body resp))]
           (if (and (number? status) (not= status 200))
@@ -1888,7 +1888,7 @@
                      (transport-request-options
                        request
                        {:method :post :url url :headers headers
-                        :body (json/write-json (json-safe payload))}))
+                        :body (rjson/write (json-safe payload))}))
               status (:status resp)
               body-str (str (:body resp))]
           (if (and (number? status) (not= status 200))
@@ -1962,14 +1962,14 @@
 (defn- stream-lines [body]
   (if (string? body)
     (str/split body #"\r?\n")
-    (io/line-seq body)))
+    (rio/line-seq body)))
 
 (defn- register-provider-stream-close! [request body]
   (let [closed (atom false)
         close! (fn []
                  (when-not (first (swap-vals! closed (fn [_] true)))
                    (when (and (some? body) (not (string? body)))
-                     (err/try* (io/close body) (catch :all _ nil)))))]
+                     (err/try* (rio/close body) (catch :all _ nil)))))]
     (when (fn? (:register_stream_close request))
       ((:register_stream_close request) close!))
     close!))
@@ -2068,7 +2068,7 @@
       (let [closed (atom false)
             close! (fn []
                      (when-not (first (swap-vals! closed (fn [_] true)))
-                       (err/try* (io/close body) (catch :all _ nil))))]
+                       (err/try* (rio/close body) (catch :all _ nil))))]
         (try
           ;; Publish ownership before a potentially blocking read. A cancelled
           ;; operation may invoke this immediately, or concurrently with finally.
@@ -2129,7 +2129,7 @@
   (let [data (:data event)]
     (if (= data "[DONE]")
       []
-      (let [body (json/read-json data)
+      (let [body (rjson/read data)
             event-type (or (get body "type") (:event event))]
         (case event-type
           "response.created"
@@ -2224,7 +2224,7 @@
                (transport-request-options
                  request
                  {:method :post :url url :headers headers :as :stream
-                  :body (json/write-json
+                  :body (rjson/write
                           (json-safe (assoc payload :stream true)))}))
         status (:status resp)]
     (if (and (number? status) (not= status 200))
@@ -2265,7 +2265,7 @@
              (if (and (not arguments-present?) (str/blank? arguments))
                {}
                (err/try*
-                 (json/read-json arguments)
+                 (rjson/read arguments)
                  (catch :all _ arguments))))
       (and arguments-present? (string? arguments))
       (assoc :raw_arguments arguments))))
@@ -2327,7 +2327,7 @@
       []
       (if (= data "[DONE]")
         (compatible-stream-finish-events request state)
-        (let [body (json/read-json data)
+        (let [body (rjson/read data)
             error (get body "error")
             first-event? (not (:started @state))]
         (if (some? error)
@@ -2396,7 +2396,7 @@
                (transport-request-options
                  request
                  {:method :post :url url :headers headers :as :stream
-                  :body (json/write-json (json-safe stream-payload))}))
+                  :body (rjson/write (json-safe stream-payload))}))
         status (:status resp)]
     (if (and (number? status) (not= status 200))
       (raise-stream-provider-error! provider request resp)
@@ -2409,7 +2409,7 @@
   ;; Some Messages-compatible gateways (OpenRouter) append a Chat Completions
   ;; style "[DONE]" sentinel after message_stop; it carries no event.
   (when-not (= "[DONE]" (str/trim (str (:data event))))
-   (let [body (json/read-json (:data event))
+   (let [body (rjson/read (:data event))
          event-type (or (get body "type") (:event event))]
     (case event-type
       "message_start"
@@ -2481,7 +2481,7 @@
           (let [raw-args (or (:partial_json block) "")
                 args (if (not (contains? block :partial_json))
                        (if (contains? block "input") (get block "input") {})
-                       (err/try* (json/read-json raw-args)
+                       (err/try* (rjson/read raw-args)
                             (catch :all _ raw-args)))
                 tool-call {:id (or (get block "id") "")
                            :name (or (get block "name") "")
@@ -2528,7 +2528,7 @@
                (transport-request-options
                  request
                  {:method :post :url url :headers headers :as :stream
-                  :body (json/write-json
+                  :body (rjson/write
                           (json-safe (assoc payload :stream true)))}))
         status (:status resp)]
     (if (and (number? status) (not= status 200))
@@ -2580,7 +2580,7 @@
      :raw raw}))
 
 (defn- gemini-stream-events [request state event]
-  (let [body (if (= "[DONE]" (str/trim (str (:data event)))) {} (json/read-json (:data event)))]
+  (let [body (if (= "[DONE]" (str/trim (str (:data event)))) {} (rjson/read (:data event)))]
     (if-let [error (get body "error")]
       [{:type :error :error error :raw body}]
       (let [candidate (first (or (get body "candidates") []))
@@ -2662,7 +2662,7 @@
                  request
                  {:method :post :url (gemini-stream-url url)
                   :headers headers :as :stream
-                  :body (json/write-json (json-safe payload))}))
+                  :body (rjson/write (json-safe payload))}))
         status (:status resp)]
     (if (and (number? status) (not= status 200))
       (raise-stream-provider-error! "gemini" request resp)
@@ -3334,7 +3334,7 @@
                     (get tool-call "arguments")
                     :else {})
         parsed (if (string? arguments)
-                 (json/read-json arguments)
+                 (rjson/read arguments)
                  arguments)]
     (when-not (map? parsed)
       (throw
@@ -3960,8 +3960,8 @@
 
 (defn- parse-validated-object [text schema & [options]]
   (let [parsed (err/try*
-                 (err/try* (json/read-json text)
-                      (catch :all _ (json/read-json (unfenced-json text))))
+                 (err/try* (rjson/read text)
+                      (catch :all _ (rjson/read (unfenced-json text))))
                  (catch :all e
                    (throw (ex-info "No object generated: response was not valid JSON"
                                    {:category :no-object-generated
@@ -4300,7 +4300,7 @@
 
 (defn- parse-partial-object [text schema]
   (err/try*
-    (let [parsed (json/read-json (repair-partial-json text))
+    (let [parsed (rjson/read (repair-partial-json text))
           partial (partial-value-for-schema parsed schema)]
       (when-not (= invalid-partial-value partial) partial))
     (catch :all _ nil)))

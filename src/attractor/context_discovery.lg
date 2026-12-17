@@ -2,8 +2,8 @@
   (:require [clojure.core :as core]
             [clojure.string :as str]
             [http :as http]
-            [io :as io]
-            [json :as json]
+            [attractor.rt.json :as rjson]
+            [attractor.rt.io :as rio]
             [attractor.rt.error :as err]))
 
 (defn valid-window? [n]
@@ -94,7 +94,7 @@
   (err/try*
     (let [resp (http/request {:method :get :url url :headers headers})]
       (if (= 200 (:status resp))
-        (err/try* {:body (json/read-json (str (:body resp)))}
+        (err/try* {:body (rjson/read (str (:body resp)))}
              (catch :all _ {:reason :invalid-json}))
         {:reason :http-error}))
     (catch :all _ {:reason :http-error})))
@@ -111,7 +111,7 @@
           (not= "llamacpp" (get entry "owned_by")) {:status :unsupported :reason :unsupported}
           :else
           (let [props-result (get-json (str (props-prefix prefix) "/props?autoload=false&model="
-                                             (io/encode :url model)) headers)]
+                                             (rio/url-encode model)) headers)]
             (if (:reason props-result)
               {:status :unavailable :reason (:reason props-result)}
               (let [props (:body props-result)

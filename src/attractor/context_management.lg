@@ -1,14 +1,14 @@
 (ns attractor.context-management
   "Bounded model context independent of the full session turn ledger. Counts
    are deliberately labelled estimates: no local heuristic is a tokenizer."
-  (:require [json :as json] [clojure.string :as str]
+  (:require [attractor.rt.json :as rjson] [clojure.string :as str]
             [attractor.llm :as llm] [attractor.operation-owner :as owner]
             [attractor.rt.error :as err]))
 
 (defn failure [message data]
   (ex-info message (merge {:category :context-length :retryable false} data)))
 (defn estimate [request]
-  (+ 64 (quot (+ 2 (count (json/write-json (select-keys request [:messages :tools :tool_choice])))) 3)))
+  (+ 64 (quot (+ 2 (count (rjson/write (select-keys request [:messages :tools :tool_choice])))) 3)))
 (defn settings [session window]
   (let [c (:config @session)]
     {:window window :output (get c :max_output_tokens 4096)
@@ -114,13 +114,13 @@
                       (loop [selected [] remaining remaining]
                         (if (empty? remaining) selected
                           (let [candidate (conj selected (first remaining))]
-                            (if (fits? (measure (summary-request base previous (json/write-json candidate) output)
+                            (if (fits? (measure (summary-request base previous (rjson/write candidate) output)
                                                 (assoc limits :output output)))
                               (recur candidate (rest remaining)) selected))))
                       _ (when (empty? chunk)
                           (throw (failure "A historical exchange cannot fit the summarizer without losing evidence"
-                                          (assoc (measure (summary-request base previous (json/write-json [(first remaining)]) output) (assoc limits :output output)) :reason :summary-capacity))))
-                      summary-input (summary-request base previous (json/write-json chunk) output)
+                                          (assoc (measure (summary-request base previous (rjson/write [(first remaining)]) output) (assoc limits :output output)) :reason :summary-capacity))))
+                      summary-input (summary-request base previous (rjson/write chunk) output)
                       r (owner/invoke! operation #(complete summary-input))
                       next-summary (llm/response-text r)
                       reported (usage r)

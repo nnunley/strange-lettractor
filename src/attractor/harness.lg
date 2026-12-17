@@ -1,7 +1,7 @@
 (ns attractor.harness
   "Durable continual harness ledger. All mutation paths share one validated transaction."
   (:require [attractor.ids :as ids] [clojure.edn :as edn]
-            [clojure.string :as str] [attractor.rt.fs :as fs] [json :as json] [attractor.rt.proc :as proc]))
+            [clojure.string :as str] [attractor.rt.fs :as fs] [attractor.rt.json :as rjson] [attractor.rt.proc :as proc]))
 
 (def schema-version 1)
 (def default-overview-entry-limit 10)
@@ -52,7 +52,7 @@
 (defn load-harness [path]
   (when (and path (fs/exists? path))
     (let [content (fs/slurp path)
-          parsed (if (str/ends-with? path ".json") (json/read-json content) (edn/read-string content))]
+          parsed (if (str/ends-with? path ".json") (rjson/read content) (edn/read-string content))]
       (when-not (and (map? parsed) (= schema-version (or (:schema parsed) (get parsed "schema"))))
         (throw (ex-info "Invalid harness schema" {:category :harness-schema :path path})))
       (validate-state (normalize-state parsed)))))
@@ -65,7 +65,7 @@
         (let [r (proc/sh "mkdir" "-p" parent)]
           (when-not (= 0 (:exit r)) (throw (ex-info "Cannot create harness directory" {:path parent})))))
       (try
-        (fs/spit temporary (if (str/ends-with? path ".json") (json/write-json state) (pr-str state)))
+        (fs/spit temporary (if (str/ends-with? path ".json") (rjson/write state) (pr-str state)))
         (fs/rename temporary path)
         (finally (when (fs/exists? temporary) (proc/sh "rm" "-f" temporary)))))
     path))

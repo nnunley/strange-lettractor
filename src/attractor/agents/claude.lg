@@ -1,6 +1,6 @@
 (ns attractor.agents.claude
   (:require [attractor.ids :as ids] [attractor.execution :as execution] [clojure.core :as core]
-            [clojure.string :as str] [io :as io] [attractor.rt.proc :as proc] [json :as json]
+            [clojure.string :as str] [attractor.rt.json :as rjson] [attractor.rt.proc :as proc]
             [attractor.rt.error :as err]
             [attractor.rt.text :as text]
             [attractor.rt.env :as env]
@@ -82,7 +82,7 @@
                      (catch :all e (fail! :claude-callback "Claude agent event callback failed"))))
         record! (fn [line]
                   (when (> (count (text/utf8-bytes line)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
-                  (let [record (err/try* (json/read-json line) (catch :all e (fail! :claude-protocol "Malformed Claude JSON record")))
+                  (let [record (err/try* (rjson/read line) (catch :all e (fail! :claude-protocol "Malformed Claude JSON record")))
                         type (get record "type") sid (get record "session_id")]
                     (when-not (and (map? record) (string? type)) (fail! :claude-protocol "Invalid Claude record"))
                     (when @terminal (fail! :claude-protocol "Claude emitted a record after its terminal result"))
@@ -113,7 +113,7 @@
                          (when (:model opts) ["--model" (:model opts)]))
             command (str (str/join " " (map quote-arg argv)) " > " (quote-arg stdout) " 2> " (quote-arg stderr))
             deadline (+ (System/currentTimeMillis) (:timeout_ms opts))]
-        (reset! reader (io/open stdout :read))
+        (reset! reader (rio/open stdout :read))
         (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
         (future (err/try* (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
                      (catch :all e (deliver completion {:error e}))))
@@ -142,9 +142,9 @@
                 (when (:cancelled result) (fail! :cancelled "Claude agent cancelled"))
                 (when (:timed_out result) (fail! :timeout "Claude agent timed out"))
                 (when-not (= 0 (:exit_code result))
-                  (let [error-reader (io/open stderr :read)
+                  (let [error-reader (rio/open stderr :read)
                         diagnostic (try (or (some-> (rio/read-bytes error-reader 4096) text/utf8-string) "")
-                                        (finally (io/close! error-reader)))]
+                                        (finally (rio/close! error-reader)))]
                     (throw (ex-info (str "Claude exited with code " (:exit_code result))
                                    {:category :claude-exit :source :claude :exit_code (:exit_code result) :stderr diagnostic}))))
                 (when-not (str/blank? (pending-text pending)) (fail! :claude-protocol "Truncated Claude JSON record"))
@@ -158,6 +158,6 @@
         (try ((:cleanup environment))
              (finally
                (when @started @completion)
-               (when @reader (io/close! @reader))
+               (when @reader (rio/close! @reader))
                (doseq [file @files] (checked-sh "/bin/rm" "--" file))
                (checked-sh "/bin/rmdir" "--" directory)))))))

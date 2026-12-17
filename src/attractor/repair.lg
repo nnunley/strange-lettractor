@@ -4,7 +4,7 @@
   (:require [clojure.core :as core] [clojure.string :as str] [clojure.edn :as edn]
             [attractor.ids :as ids] [attractor.llm :as llm]
             [attractor.harness :as harness] [attractor.operation-owner :as owner]
-            [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [json :as json]
+            [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]))
 
 (defn sanitize-incident
@@ -125,7 +125,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
   (let [response (complete {:model model :max_tokens 2048 :response_format {:type "json"}
                             :messages [{:role :system :content triage-prompt}
                                        {:role :user :content (pr-str incident)}]})
-        proposal (err/try* (json/read-json (llm/response-text response))
+        proposal (err/try* (rjson/read (llm/response-text response))
                       (catch :all _ (fail! "Triage did not return JSON" :repair-triage)))
         p (when (map? proposal) (into {} (map (fn [[k v]] [(keyword k) v]) proposal)))]
     (when-not (and (contains? #{"tool_use" "environment" "provider" "procedural" "framework" "unresolved"} (:classification p))

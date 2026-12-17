@@ -7,7 +7,7 @@
             [attractor.workflow :as workflow]
             [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [clojure.walk :as walk]
-            [attractor.rt.text :as text] [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [json :as json]
+            [attractor.rt.text :as text] [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]))
 
 (defn- fail! [message & [data]]
@@ -95,7 +95,7 @@
         request (assoc payload :stage (name stage))
         request (assoc request :request_id (text/sha256-hex (workflow/canonical-edn request)))
         input (str prefix ".request.json") output (str prefix ".response.json")
-        encoded (json/write-json request)
+        encoded (rjson/write request)
         _ (ensure! (<= (count (text/utf8-bytes encoded)) (:max_artifact_bytes config)) "Adapter request exceeds artifact limit")
         _ (fs/spit input encoded)
         ;; A unique output name prevents a failed retry from accepting old output.
@@ -114,7 +114,7 @@
           (write! (str prefix ".failure.edn") result)
           (fail! (str "Adapter failed: " (name stage)) {:stage stage :exit_code (:exit_code result)}))
         (let [response (walk/keywordize-keys
-                         (json/read-json (bounded-file fresh-output (:max_artifact_bytes config))))]
+                         (rjson/read (bounded-file fresh-output (:max_artifact_bytes config))))]
           (ensure! (= environment-before (environment-state config)) "Training adapter changed task environment")
           (ensure! (= (:request_id request) (:request_id response)) "Adapter response belongs to another request")
           (fs/rename fresh-output output)

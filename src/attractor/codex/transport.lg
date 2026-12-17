@@ -7,7 +7,7 @@
    bounded framing decoder and hands complete frames to :on-message; any
    protocol failure is reported once through :on-failure and the transport is
    then only good for close!."
-  (:require [clojure.string :as str] [clojure.core :as core] [attractor.rt.proc :as proc] [io :as io] [json :as json]
+  (:require [clojure.string :as str] [clojure.core :as core] [attractor.rt.proc :as proc] [attractor.rt.json :as rjson]
             [attractor.codex.framing :as framing]
             [attractor.rt.error :as err]
             [attractor.rt.fs :as fs]
@@ -23,14 +23,6 @@
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
 (defn- read-file-trim [path] (when (fs/stat path) (str/trim (fs/slurp path))))
 
-(defn- json-safe
-  ;; The JSON writer expects keyword object keys at every depth (#817).
-  [value]
-  (cond
-    (map? value) (into {} (map (fn [[k v]] [(keyword (name k)) (json-safe v)]) value))
-    (sequential? value) (mapv json-safe value)
-    :else value))
-
 (defn- report-failure! [transport error]
   (when (compare-and-set! (:failed transport) nil error)
     (err/try* ((:on-failure transport) error) (catch :all _ nil))))
@@ -41,7 +33,7 @@
     (err/try*
       ;; Opened inside the try: this runs in a future, which would swallow
       ;; the throw and leave every pending request waiting for its deadline.
-      (reset! reader (io/open stdout :read))
+      (reset! reader (rio/open stdout :read))
       (loop []
         (when-not @(:closing transport)
           (let [exited-before-read (some? (fs/stat exit-file))]
@@ -67,7 +59,7 @@
                                                 (catch :all _ nil))})))
                 (do (core/sleep 5) (recur)))))))
       (catch :all e (report-failure! transport e))
-      (finally (when @reader (io/close! @reader))))))
+      (finally (when @reader (rio/close! @reader))))))
 
 (declare close!)
 
@@ -100,7 +92,7 @@
           (swap! resources assoc :shell (core/future (proc/sh "/bin/sh" "-c" script))))
         ;; The FIFO rendezvous may fail after the shell has acquired a child.
         ;; Keep every acquired resource available to the failure cleanup.
-        (swap! resources assoc :stdin (io/open in :write))
+        (swap! resources assoc :stdin (rio/open in :write))
         (let [transport @resources]
           (assoc transport :reader (core/future (reader-loop! transport))))
         (catch :all error
@@ -116,9 +108,9 @@
   (when-let [error @(:failed transport)] (fail! :failed "Transport failed" {:cause (str error)}))
   (when @(:closing transport) (fail! :closed "Transport is closed"))
   (when-not (map? message) (fail! :invalid-message "Message must be a map"))
-  (let [line (str (json/write-json (json-safe message)) "\n")]
-    (io/write! (:stdin transport) line)
-    (io/flush (:stdin transport))
+  (let [line (str (rjson/write message) "\n")]
+    (rio/write! (:stdin transport) line)
+    (rio/flush (:stdin transport))
     nil))
 
 (defn- await-exit [transport ms]
@@ -152,7 +144,7 @@
   (or @(:closed transport)
       (do
         (reset! (:closing transport) true)
-        (err/try* (io/close! (:stdin transport)) (catch :all _ nil))
+        (err/try* (rio/close! (:stdin transport)) (catch :all _ nil))
         (let [ms (:shutdown-ms transport)
               ;; A failed FIFO acquisition can race the shell's PID record.
               ;; Wait for that publication before signalling the owned child.

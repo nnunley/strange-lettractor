@@ -2,7 +2,7 @@
   "Streaming line frontend over attractor.console.session. One reader future
    owns stdin; the loop interleaves submitted lines with drained hub events.
    Works on any stream, so transcript tests drive it with scripted input."
-  (:require [clojure.string :as str] [clojure.core :as core] [async :as async] [io :as io]
+  (:require [clojure.string :as str] [clojure.core :as core] [async :as async] [attractor.rt.io :as rio]
             [term :as term] [attractor.console.tui :as tui]
             [attractor.console.session :as session]
             [attractor.rt.error :as err]))
@@ -18,10 +18,10 @@
      :show-prompt fn receiving the prompt (default: print without newline)
      :poll-ms    event polling interval while idle (default 50)"
   [console & [opts]]
-  (let [read-line* (or (:read-line opts) (fn [] (core/read-line)))
+  (let [read-line* (or (:read-line opts) (fn [] (rio/read-line)))
         out (or (:out opts) println)
         prompt (get opts :prompt "> ")
-        show-prompt (or (:show-prompt opts) (fn [p] (core/print p) (io/flush *out*)))
+        show-prompt (or (:show-prompt opts) (fn [p] (core/print p) (rio/flush *out*)))
         poll-ms (get opts :poll-ms 50)
         lines (async/chan)
         reader (core/future

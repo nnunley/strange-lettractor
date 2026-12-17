@@ -1,7 +1,7 @@
 (ns attractor.schema.resources
   "Explicit JSON Schema resources and immutable reference evaluation scope."
   (:require [clojure.string :as str]
-            [io :as io]
+            [attractor.rt.io :as rio]
             [attractor.schema.uri :as uri]
             [attractor.rt.error :as err]))
 
@@ -161,7 +161,7 @@
     (let [components (uri/parts resolved-uri)
           resource-id (uri/compose (assoc components :fragment nil))
           location (get (:resources state) resource-id)
-          fragment (err/try* (io/decode :url (str/replace (or (:fragment components) "") "+" "%2B"))
+          fragment (err/try* (rio/url-decode (str/replace (or (:fragment components) "") "+" "%2B"))
                         (catch :all _ nil))
           resolved (when (and location (some? fragment)) (target state location fragment))
           dynamic-anchor? (and dynamic? resolved

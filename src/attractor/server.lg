@@ -1,6 +1,6 @@
 (ns attractor.server
   (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core]
-            [json :as json]
+            [attractor.rt.json :as rjson]
             [attractor.graphviz :as graphviz]
             [attractor.rt.fs :as fs]
             [attractor.pipeline :as pipeline]
@@ -20,7 +20,7 @@
   {:status (or status 200)
    :headers {"Content-Type" "application/json"
              "Access-Control-Allow-Origin" "*"}
-   :body (json/write-json data)})
+   :body (rjson/write data)})
 
 ;; Helper to make plain text response
 (defn text-response [text & [status]]
@@ -44,7 +44,7 @@
     (let [body (:body req)
           body-data (if (string? body)
                       (if (str/starts-with? (str/trim body) "{")
-                        (json/read-json body)
+                        (rjson/read body)
                         {"dot" body})
                       body)
           dot-source (or (get body-data "dot") (get body-data :dot) "")
@@ -246,7 +246,7 @@
 (def ^:private terminal-statuses #{:success :fail :cancelled :partial_success})
 
 (defn- sse-frame [index event]
-  (str "id: " index "\nevent: " (name (or (:type event) :event)) "\ndata: " (json/write-json event) "\n\n"))
+  (str "id: " index "\nevent: " (name (or (:type event) :event)) "\ndata: " (rjson/write event) "\n\n"))
 
 (defn event-stream
   "Lazy SSE body for a pipeline: frames for recorded events from `from`, then
@@ -263,7 +263,7 @@
           (< from (count events))
           (cons (sse-frame from (nth events from)) (event-stream pipeline-id (inc from)))
           (or (nil? pipe) (contains? terminal-statuses (:status pipe)))
-          (list (str "event: end\ndata: " (json/write-json {:status (str (or (:status pipe) :gone)) :event_count from}) "\n\n"))
+          (list (str "event: end\ndata: " (rjson/write {:status (str (or (:status pipe) :gone)) :event_count from}) "\n\n"))
           :else (do (core/sleep 25) (recur)))))))
 
 (defn app-handler [req]
@@ -339,7 +339,7 @@
             ;; POST /pipelines/:id/questions/:qid/answer
             (and (= method :post) (= sub-route "questions") (= (count parts) 4) (= (nth parts 3) "answer"))
             (let [qid (nth parts 2)
-                  ans-data (json/read-json (or (:body req) "{}"))
+                  ans-data (rjson/read (or (:body req) "{}"))
                   ans-val (get ans-data "answer")]
               (swap! (:pending-answers pipe) assoc qid {:value ans-val :text (str ans-val)})
               (json-response {:status "answer_submitted" :question_id qid}))

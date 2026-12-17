@@ -7,7 +7,7 @@
             [attractor.llm :as llm]
             [attractor.operation-owner :as owner]
             [clojure.string :as str]
-            [json :as json]
+            [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]))
 
 (def refiner-system-prompt
@@ -68,7 +68,7 @@ Return ONLY a valid JSON object with this exact schema:
 (defn extract-json-object [raw-text]
   (when (string? raw-text)
     (let [trimmed (str/trim raw-text)
-          parse-object (fn [text] (let [parsed (json/read-json text)] (when (map? parsed) parsed)))]
+          parse-object (fn [text] (let [parsed (rjson/read text)] (when (map? parsed) parsed)))]
       ;; Parse the full JSON first: code fences inside string values are data.
       (err/try* (parse-object trimmed)
            (catch :all _

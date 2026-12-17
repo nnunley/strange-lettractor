@@ -25,6 +25,19 @@
   (is (= "{\"a\":1,\"b\":{\"c\":[1,2]}}" (json/write {"a" 1 "b" {"c" [1 2]}})))
   (is (= (json/write {:a 1 :b {:c [1 2]}}) (json/write {"a" 1 "b" {"c" [1 2]}}))))
 
+(deftest json-writes-string-keys-verbatim
+  ;; Callers write string-keyed maps directly (codex/transport no longer
+  ;; keywordizes keys before writing), so string keys must reach the wire
+  ;; exactly, at every depth.
+  (doseq [[x expected] [[{"" 1} "{\"\":1}"]
+                        [{"a b" 1} "{\"a b\":1}"]
+                        [{"é" 1} "{\"é\":1}"]
+                        [{"a/b" 1} "{\"a/b\":1}"]
+                        [{"x" [{"y" nil}]} "{\"x\":[{\"y\":null}]}"]
+                        [{"params" {"input" [{"text" "hi"}]}}
+                         "{\"params\":{\"input\":[{\"text\":\"hi\"}]}}"]]]
+    (is (= expected (json/write x)) (pr-str x))))
+
 (deftest json-writes-scalars
   (is (= "null" (json/write nil)))
   (is (= "[1,2]" (json/write '(1 2))))

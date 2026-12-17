@@ -25,7 +25,7 @@
             [http :as http]
             [io :as io]
             [attractor.rt.env :as env]
-            [json :as json]
+            [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]))
 
 (def manifest-file "mcp.edn")
@@ -448,7 +448,7 @@
                    outcome)]
     (when-not (= 200 (:status response))
       (fail! :mcp-auth-failed {:reason :refresh-rejected :status (:status response)}))
-    (let [body (err/try* (json/read-json (str (:body response)))
+    (let [body (err/try* (rjson/read (str (:body response)))
                     (catch :all _
                       (fail! :mcp-auth-failed {:reason :refresh-malformed})))]
       (when-not (non-blank-string? (get body "access_token"))
