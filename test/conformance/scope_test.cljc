@@ -15,11 +15,13 @@
 
 (defn in-cancelled-scope
   "Runs (f) in a scope/future of a fresh scope that the test thread closes
-   50 ms later; returns f's value, or :none when f threw or did not finish."
+   50 ms after the future starts; returns f's value, or :none when f threw or
+   did not finish."
   [f]
-  (let [scope (scope/open) out (promise)]
+  (let [scope (scope/open) started (promise) out (promise)]
     (try
-      (scope/future (deliver out (f)))
+      (scope/future (deliver started true) (deliver out (f)))
+      (wait/deref started 3000 :none)
       (scope/sleep 50)
       (finally (scope/close! scope 0)))
     (wait/deref out 3000 :none)))
@@ -29,13 +31,15 @@
   (is (false? (scope/cancelled?)) "closing restores the opener's scope"))
 
 (deftest close-cancels-descendants-and-joins
-  (let [scope (scope/open) grandchild (promise) finished (atom 0)]
+  (let [scope (scope/open) started (promise) grandchild (promise) finished (atom 0)]
     (try
       (scope/future
-        (scope/future (deliver grandchild (sleep-outcome 5000)) (swap! finished inc))
+        (scope/future (deliver started true)
+                      (deliver grandchild (sleep-outcome 5000))
+                      (swap! finished inc))
         (sleep-outcome 5000)
         (swap! finished inc))
-      (scope/sleep 50)
+      (is (true? (wait/deref started 3000 :none)) "the grandchild started before close!")
       (is (pos? (scope/live scope)))
       (finally (scope/close! scope 0)))
     (is (= 0 (scope/live scope)))
