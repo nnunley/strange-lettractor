@@ -1,13 +1,14 @@
 (ns attractor.provider-matrix-evidence-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.core :as core]
-            [live.provider-matrix-checks :as checks]))
+            [live.provider-matrix-checks :as checks]
+            [attractor.rt.error :as err]))
 
 (deftest journey-selection-rejects-unknown-names-including-mixed-selections
   (let [entries [[:text (fn [] "pong")] [:image-base64 (fn [] "red, blue")]]]
     (doseq [selected [#{:image} #{:text :image}]]
-      (let [error (try (checks/select-journeys entries selected) nil
-                       (catch Object e e))]
+      (let [error (err/try* (checks/select-journeys entries selected) nil
+                       (catch :all e e))]
         (is (= :invalid-journey-selection (:category (ex-data error))))
         (is (= [:image] (:unknown_journeys (ex-data error))))
         (is (= [:text :image-base64] (:available_journeys (ex-data error))))))))
@@ -25,8 +26,8 @@
   (is (= "cat, orange" (:response_text (checks/url-image-evidence "cat, orange"))))
   (doseq [text [nil "" "cat" "cat, black" "dog, orange"]]
     (is (= :incorrect-image-answer
-           (try (checks/url-image-evidence text) :unexpected-pass
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (checks/url-image-evidence text) :unexpected-pass
+                (catch :all e (:category (ex-data e))))))))
 
 (deftest url-image-wire-evidence-rejects-missing-or-substituted-url
   (doseq [[protocol body]
@@ -35,11 +36,11 @@
            [:gemini-generate-content {"contents" [{"parts" [{"fileData" {"mimeType" "image/jpeg" "fileUri" "https://example.test/photo.jpg"}}]}]}]]]
     (is (true? (:image_url_verified (checks/url-image-wire-evidence protocol body "https://example.test/photo.jpg"))))
     (is (= :image-payload-mismatch
-           (try (checks/url-image-wire-evidence protocol body "https://example.test/other.jpg") :unexpected-pass
-                (catch Object e (:category (ex-data e))))))
+           (err/try* (checks/url-image-wire-evidence protocol body "https://example.test/other.jpg") :unexpected-pass
+                (catch :all e (:category (ex-data e))))))
     (is (= :image-payload-mismatch
-           (try (checks/url-image-wire-evidence protocol {} "https://example.test/photo.jpg") :unexpected-pass
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (checks/url-image-wire-evidence protocol {} "https://example.test/photo.jpg") :unexpected-pass
+                (catch :all e (:category (ex-data e))))))))
 
 (deftest image-wire-evidence-requires-exact-native-image-payload
   (doseq [[protocol body]
@@ -48,27 +49,27 @@
            [:gemini-generate-content {"contents" [{"parts" [{"inlineData" {"mimeType" "image/png" "data" "iVBORw=="}}]}]}]]]
     (is (true? (:image_payload_verified (checks/image-wire-evidence protocol body "iVBORw=="))))
     (is (= :image-payload-mismatch
-           (try (checks/image-wire-evidence protocol body "DIFFERENT") :unexpected-pass
-                (catch Object e (:category (ex-data e))))))
+           (err/try* (checks/image-wire-evidence protocol body "DIFFERENT") :unexpected-pass
+                (catch :all e (:category (ex-data e))))))
     (is (= :image-payload-mismatch
-           (try (checks/image-wire-evidence protocol {} "iVBORw==") :unexpected-pass
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (checks/image-wire-evidence protocol {} "iVBORw==") :unexpected-pass
+                (catch :all e (:category (ex-data e))))))))
 
 (deftest image-evidence-requires-both-colors-in-spatial-order
   (is (= "red,blue" (:response_text (checks/image-evidence "red,blue"))))
   (is (= " RED, BLUE\n" (:response_text (checks/image-evidence " RED, BLUE\n"))))
   (doseq [text [nil "" "blue,red" "red" "white" "I cannot see the image"]]
     (is (= :incorrect-image-answer
-           (try (checks/image-evidence text) :unexpected-pass
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (checks/image-evidence text) :unexpected-pass
+                (catch :all e (:category (ex-data e))))))))
 
 (deftest provider-options-evidence-requires-observed-request-and-real-response
   (let [expected {"metadata" {"audit_token" "opaque"}}]
     (is (= [expected] (:wire_options (checks/provider-options-evidence [expected] expected "ok"))))
     (doseq [[observed text] [[[] "ok"] [[{}] "ok"] [[expected] ""]]]
       (is (= :provider-options-mismatch
-             (try (checks/provider-options-evidence observed expected text) :unexpected-pass
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (checks/provider-options-evidence observed expected text) :unexpected-pass
+                  (catch :all e (:category (ex-data e)))))))))
 
 (deftest usage-evidence-checks-provider-fields-instead-of-plausible-totals
   (doseq [[protocol raw expected]
@@ -84,29 +85,29 @@
             {:input_tokens 10 :output_tokens 3 :total_tokens 13 :cache_read_tokens 4 :reasoning_tokens 2}]]]
     (is (= expected (:normalized_usage (checks/usage-evidence protocol {:raw raw :usage expected})))))
   (is (= :usage-mismatch
-         (try (checks/usage-evidence :openai-responses
+         (err/try* (checks/usage-evidence :openai-responses
                 {:raw {"usage" {"input_tokens" 10 "output_tokens" 3}}
                  :usage {:input_tokens 9 :output_tokens 4 :total_tokens 13 :reasoning_tokens 0 :cache_read_tokens 0}})
-              :unexpected-pass (catch Object e (:category (ex-data e))))))
+              :unexpected-pass (catch :all e (:category (ex-data e))))))
   (is (= :missing-raw-usage
-         (try (checks/usage-evidence :openai-responses {:usage {:input_tokens 10 :output_tokens 3 :total_tokens 13}})
-              :unexpected-pass (catch Object e (:category (ex-data e)))))))
+         (err/try* (checks/usage-evidence :openai-responses {:usage {:input_tokens 10 :output_tokens 3 :total_tokens 13}})
+              :unexpected-pass (catch :all e (:category (ex-data e)))))))
 
 (deftest cache-evidence-compares-against-total-prompt-not-uncached-tokens
   (let [usage {:input_tokens 100 :cache_read_tokens 60 :cache_write_tokens 0}
         turns (vec (repeat 5 usage))]
     (is (= 0.6 (get-in (checks/cache-evidence :openai-responses turns) [:cache_turns 4 :cache_fraction])))
     (is (= :cache-threshold-not-met
-           (try (checks/cache-evidence :anthropic-messages turns) :unexpected-pass
-                (catch Object e (:category (ex-data e))))))
+           (err/try* (checks/cache-evidence :anthropic-messages turns) :unexpected-pass
+                (catch :all e (:category (ex-data e))))))
     (doseq [[invalid category]
             [[(subvec turns 0 4) :cache-threshold-not-met]
              [(assoc-in turns [1 :cache_read_tokens] 0) :cache-threshold-not-met]
              [(assoc-in turns [4 :cache_read_tokens] 50) :cache-threshold-not-met]
              [(assoc-in turns [4 :cache_read_tokens] 101) :missing-cache-usage]
              [(assoc-in turns [4 :input_tokens] nil) :missing-cache-usage]]]
-      (is (= category (try (checks/cache-evidence :openai-responses invalid) :unexpected-pass
-                           (catch Object e (:category (ex-data e)))))))
+      (is (= category (err/try* (checks/cache-evidence :openai-responses invalid) :unexpected-pass
+                           (catch :all e (:category (ex-data e)))))))
     (is (= 160 (get-in (checks/cache-evidence :anthropic-messages
                          (vec (repeat 5 {:input_tokens 10 :cache_read_tokens 100 :cache_write_tokens 50})))
                        [:cache_turns 4 :prompt_tokens])))))
@@ -125,8 +126,8 @@
              [events {:message {:text "unused"}} [{"ticket" "S7"}]]
              [[(second events) (first events) (last events)] response [{"ticket" "S7"}]]]]
       (is (= :missing-streamed-tool-evidence
-             (try (checks/streaming-tool-evidence evs result executions "opaque-result") :unexpected-pass
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (checks/streaming-tool-evidence evs result executions "opaque-result") :unexpected-pass
+                  (catch :all e (:category (ex-data e)))))))))
 
 (deftest tool-overlap-check-requires-peer-to-enter-before-return
   (let [left (promise) right (promise)
@@ -136,8 +137,8 @@
     (is (= "left" (deref fa 2000 :timeout)))
     (is (= "right" (deref fb 2000 :timeout))))
   (is (= :tools-not-concurrent
-         (try ((checks/overlapping-executor (promise) (promise) "left" 10) {})
-              :unexpected-pass (catch Object e (:category (ex-data e)))))))
+         (err/try* ((checks/overlapping-executor (promise) (promise) "left" 10) {})
+              :unexpected-pass (catch :all e (:category (ex-data e)))))))
 
 (deftest parallel-result-evidence-rejects-separated-or-unused-results
   (let [left {:content "left" :tool_call_id "call-left"}
@@ -160,8 +161,8 @@
                      (assoc valid :steps [{:tool_calls [{:name "left"}] :tool_results [left]}
                                           {:tool_calls [{:name "right"}] :tool_results [right]}])]]
       (is (= :missing-parallel-results
-             (try (checks/parallel-evidence invalid {"left" "left" "right" "right"}) :unexpected-pass
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (checks/parallel-evidence invalid {"left" "left" "right" "right"}) :unexpected-pass
+                  (catch :all e (:category (ex-data e)))))))))
 
 (deftest multi-round-evidence-rejects-batched-missing-and-unused-results
   (let [expected ["next-a" "next-b" "terminal"]
@@ -173,17 +174,17 @@
                      (assoc valid :steps [{:tool_results (mapv #(hash-map :content %) expected)}])
                      (assoc-in valid [:steps 1 :tool_results 0 :is_error] true)]]
       (is (= :missing-tool-rounds
-             (try (checks/multi-round-evidence invalid expected) :unexpected-pass
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (checks/multi-round-evidence invalid expected) :unexpected-pass
+                  (catch :all e (:category (ex-data e)))))))))
 
 (deftest reasoning-parity-requires-positive-reported-token-usage
   (doseq [usage [nil {} {:reasoning_tokens nil} {:reasoning_tokens 0}
                  {:reasoning_tokens -1} {:reasoning_tokens "12"}]]
     (is (= :missing-reasoning-usage
-           (try
+           (err/try*
              (checks/reasoning-evidence {:text "391" :reasoning "I calculated it" :usage usage})
              :unexpected-pass
-             (catch Object e (:category (ex-data e)))))))
+             (catch :all e (:category (ex-data e)))))))
   (is (= {:reasoning_tokens 12 :reasoning_text_present false}
          (checks/reasoning-evidence {:text "391" :usage {:reasoning_tokens 12}})))
   (is (= {:reasoning_tokens 8 :reasoning_text_present true}
@@ -201,8 +202,8 @@
                    (assoc-in good [:usage :output_tokens] nil)
                    (assoc good :finish_reason :tool_calls)]]
         (is (= :incomplete-basic-generation
-               (try (predicate bad) :unexpected-pass
-                    (catch Object e (:category (ex-data e))))))))))
+               (err/try* (predicate bad) :unexpected-pass
+                    (catch :all e (:category (ex-data e))))))))))
 
 (deftest streaming-proves-concatenated-deltas-equal-final-answer
   (let [predicate (ns-resolve 'live.provider-matrix-checks 'basic-stream-evidence)
@@ -212,8 +213,8 @@
       (is (= "1,2,3" (:response_text (predicate good "1,2,3"))))
       (doseq [[events text] [[[] "1,2,3"] [good "1,2,3,4"] [good ""]]]
         (is (= :stream-text-mismatch
-               (try (predicate events text) :unexpected-pass
-                    (catch Object e (:category (ex-data e))))))))))
+               (err/try* (predicate events text) :unexpected-pass
+                    (catch :all e (:category (ex-data e))))))))))
 
 (deftest structured-extraction-requires-exact-alice-and-integer-age
   (let [predicate (ns-resolve 'live.provider-matrix-checks 'alice-extraction-evidence)]
@@ -225,8 +226,8 @@
                       {"name" "Alice" "age" 31}
                       {"name" "Alice" "age" "30"}]]
         (is (= :incorrect-extraction
-               (try (predicate output) :unexpected-pass
-                    (catch Object e (:category (ex-data e))))))))))
+               (err/try* (predicate output) :unexpected-pass
+                    (catch :all e (:category (ex-data e))))))))))
 
 (deftest cache-tool-choice-respects-catalog-forced-choice-capability
   (let [choice (ns-resolve 'live.provider-matrix-checks 'cache-tool-choice)]

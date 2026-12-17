@@ -3,7 +3,8 @@
             [clojure.core :as core]
             [clojure.string :as str]
             [http :as http] [json :as json]
-            [attractor.context-discovery :as capacity]))
+            [attractor.context-discovery :as capacity]
+            [attractor.rt.error :as err]))
 
 ;; valid-window?
 
@@ -66,15 +67,15 @@
 (deftest call-rejects-invalid-timeout-before-starting-worker
   (let [started (atom false)]
     (doseq [bad [0 -1 60001 1.5 "1000"]]
-      (let [error (try (capacity/call! (fn [] (reset! started true)) {:timeout_ms bad})
-                       (catch Object e e))]
+      (let [error (err/try* (capacity/call! (fn [] (reset! started true)) {:timeout_ms bad})
+                       (catch :all e e))]
         (is (= :configuration (:category (ex-data error))))))
     (is (false? @started))))
 
 (deftest call-rejects-non-function-aborted-before-starting-worker
   (let [started (atom false)
-        error (try (capacity/call! (fn [] (reset! started true)) {:aborted? "not-a-fn"})
-                   (catch Object e e))]
+        error (err/try* (capacity/call! (fn [] (reset! started true)) {:aborted? "not-a-fn"})
+                   (catch :all e e))]
     (is (= :configuration (:category (ex-data error))))
     (is (false? @started))))
 

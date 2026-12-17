@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [http :as http]
             [io :as io]
-            [json :as json]))
+            [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn valid-window? [n]
   (and (integer? n) (pos? n) (<= n Long/MAX_VALUE)))
@@ -38,11 +39,11 @@
       (let [scope (core/scope-open)
             result (promise)
             outcome
-            (try
+            (err/try*
               (core/future
-                (try
+                (err/try*
                   (deliver result {:ok (f)})
-                  (catch Object _ (deliver result {:error true}))))
+                  (catch :all _ (deliver result {:error true}))))
               (loop []
                 (cond
                   (aborted?) {:status :unavailable :reason :abort}
@@ -51,7 +52,7 @@
                   (let [value @result]
                     (if (:error value) {:status :unavailable :reason :error} (:ok value)))
                   :else (do (core/sleep 1) (recur))))
-              (catch Object _ {:status :unavailable :reason :error})
+              (catch :all _ {:status :unavailable :reason :error})
               (finally (core/scope-close! scope 1000)))]
         ;; An uncooperative callback must not be mistaken for joined cleanup.
         (when (pos? (core/scope-live scope))
@@ -90,13 +91,13 @@
   (-> prefix (strip-suffix "/v1") strip-trailing-slash))
 
 (defn- get-json [url headers]
-  (try
+  (err/try*
     (let [resp (http/request {:method :get :url url :headers headers})]
       (if (= 200 (:status resp))
-        (try {:body (json/read-json (str (:body resp)))}
-             (catch Object _ {:reason :invalid-json}))
+        (err/try* {:body (json/read-json (str (:body resp)))}
+             (catch :all _ {:reason :invalid-json}))
         {:reason :http-error}))
-    (catch Object _ {:reason :http-error})))
+    (catch :all _ {:reason :http-error})))
 
 (defn- perform-discovery [base model headers]
   (let [prefix (models-prefix base)

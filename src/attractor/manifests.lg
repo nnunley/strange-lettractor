@@ -3,7 +3,8 @@
    Callers own validation, admission, domain errors, and evidence shapes."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]))
+            [hash :as hash]
+            [attractor.rt.error :as err]))
 
 (defn same-digest? [project user]
   (= (:manifest-digest project) (:manifest-digest user)))
@@ -44,7 +45,7 @@
             []
             (vec
               (keep (fn [id]
-                      (try
+                      (err/try*
                         (when-let [text (read-text (str root "/" id "/" manifest-file))]
                           (let [manifest (edn/read-string text)]
                             (when (and (map? manifest) (= id (:id manifest))
@@ -54,7 +55,7 @@
                                       :description (:description manifest)
                                       :manifest-digest (hash/sha256 text) :root root-name}
                                      (decorate manifest)))))
-                        (catch Object _ nil)))
+                        (catch :all _ nil)))
                     (sort (filter valid-id? (or (list-dir root) [])))))))
         project (entries-for project-root "project")
         user (entries-for user-root "user")

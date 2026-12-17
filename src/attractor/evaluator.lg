@@ -9,7 +9,8 @@
             [clojure.string :as str]
             [io :as io]
             [json :as json]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (def default-eval-timeout-ms 5000)
 
@@ -25,12 +26,12 @@
     (let [trimmed (str/trim params)]
       (if (str/blank? trimmed)
         {:type "object"}
-        (try
+        (err/try*
           (let [parsed (if (str/starts-with? trimmed "{")
                          (json/read-json trimmed)
                          (edn/read-string trimmed))]
             (parse-schema parsed))
-          (catch Object _
+          (catch :all _
             {:type "object"}))))
 
     :else
@@ -72,9 +73,9 @@
   [code & [options]]
   (let [opts (or options {}) timeout-ms (max 1 (or (:timeout_ms opts) default-eval-timeout-ms))
         env (or (:env opts) {})
-        parsed (try
+        parsed (err/try*
                  {:fn (eval (checkpoint-form (read-string (str "(fn [env] (do " (or code "") "\n))"))))}
-                 (catch Object e {:error (str e)}))]
+                 (catch :all e {:error (str e)}))]
     (if (:error parsed)
       {:status :error :category :syntax_error :error (:error parsed)}
       (let [deadline (+ (System/currentTimeMillis) timeout-ms)
@@ -82,15 +83,15 @@
                                               (when (>= (System/currentTimeMillis) deadline)
                                                 (throw (ex-info "Evaluation deadline" {:category :timeout}))))
                                       :cleanup! (fn [] nil)})]
-        (try
+        (err/try*
           (let [result (owner/invoke! operation #((:fn parsed) env))]
             (owner/finish! operation)
             {:status :ok :result result :output (if (string? result) result (pr-str result))})
-          (catch Object e
+          (catch :all e
             (if (= :timeout (:category (ex-data e)))
               {:status :timeout :category :timeout :error (str "Execution timed out after " timeout-ms "ms")}
               {:status :error :category :runtime_error :error (str e)}))
-          (finally (try (owner/close! operation) (catch Object _ nil))))))))
+          (finally (err/try* (owner/close! operation) (catch :all _ nil))))))))
 
 (defn compile-tool-fn
   "Compile exactly one fn [args env] literal. Compilation never invokes authored code."

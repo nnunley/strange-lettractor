@@ -1,6 +1,7 @@
 (ns attractor.nrepl-client
   (:require [net :as net] [bencode :as bencode] [clojure.edn :as edn]
-            [attractor.ids :as ids]))
+            [attractor.ids :as ids]
+            [attractor.rt.error :as err]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category})))
 (defn connect!
@@ -40,22 +41,22 @@
     (loop []
       (when @(:closed client) (fail! :connection-closed "nREPL connection is closed"))
       (when-not (compare-and-set! (:lock client) false true) (sleep 1) (recur)))
-    (try
+    (err/try*
       (when @(:closed client) (fail! :connection-closed "nREPL connection is closed"))
       (bencode/write! (:connection client) {"id" id "op" "attractor/request" "payload" (pr-str (dissoc request :id))})
       (let [reply (bencode/read! (:connection client) (:response_timeout_ms client))]
         (when (nil? reply) (fail! :connection-closed "Hub closed the connection before replying"))
         (when-not (and (= id (get reply "id")) (some #{"done"} (get reply "status")) (string? (get reply "value")))
           (fail! :protocol-error "Invalid or uncorrelated nREPL response"))
-        (let [forms (try (edn/read-all-string (get reply "value"))
-                         (catch Object _ (fail! :protocol-error "Unreadable hub response envelope")))
+        (let [forms (err/try* (edn/read-all-string (get reply "value"))
+                         (catch :all _ (fail! :protocol-error "Unreadable hub response envelope")))
               envelope (first forms)]
           (when-not (and (= 1 (count forms)) (map? envelope) (= id (:id envelope))
                          (not= (contains? envelope :value) (contains? envelope :error)))
             (fail! :protocol-error "Invalid hub response envelope"))
           envelope))
-      (catch Object e
-        (try (close! client) (catch Object _ nil))
+      (catch :all e
+        (err/try* (close! client) (catch :all _ nil))
         (throw (ex-info (ex-message e)
                         (merge (ex-data e)
                                {:category (or (:category (ex-data e)) :transport-error)

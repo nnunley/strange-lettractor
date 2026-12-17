@@ -1,5 +1,5 @@
 (ns attractor.middleware-routing-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (deftest rerouted-stream-retries-only-before-output-is-delivered
   (doseq [partial? [false true]]
@@ -56,14 +56,14 @@
 
 (deftest invalid-rerouting-is-non-retryable
   (let [client (fixture-client "missing")
-        error (try (doall (:events (llm/stream "model" "go"
+        error (err/try* (doall (:events (llm/stream "model" "go"
                                     {:client client
                                      :retry_policy {:on_retry
                                                     (fn [_ _ _]
                                                       (throw (ex-info "configuration was retried"
                                                                       {:category :unexpected-retry})))}})))
                    nil
-                   (catch Object e e))]
+                   (catch :all e e))]
     (is (= :configuration (:category (ex-data error))))
     (is (false? (:retryable (ex-data error))))))
 
@@ -77,8 +77,8 @@
 (deftest middleware-cannot-send-an-unknown-provider-to-the-original-adapter
   (doseq [invoke [llm/client-complete llm/client-stream]]
     (is (= :configuration
-           (try (invoke (fixture-client "missing") {:model "model" :messages []}) :unexpected-success
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (invoke (fixture-client "missing") {:model "model" :messages []}) :unexpected-success
+                (catch :all e (:category (ex-data e))))))))
 
 (deftest routing-after-middleware-does-not-strip-a-native-model-twice
   (let [client (fixture-client "local")]
@@ -93,5 +93,5 @@
                   :default_provider "local"
                   :middleware [(fn [r next] (next (assoc r :provider "frontier")))]})]
     (is (= [{:type :text_delta :delta "ready"}]
-           (try (vec (llm/client-stream client {:model "model" :messages []}))
-                (catch Object e {:error (:category (ex-data e))}))))))
+           (err/try* (vec (llm/client-stream client {:model "model" :messages []}))
+                (catch :all e {:error (:category (ex-data e))}))))))

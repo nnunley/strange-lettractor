@@ -1,7 +1,8 @@
 ;; Run from repository root: lg test/probes/codex_fixture_smoke.lg
 ;; Independent Go interop evidence; does not load the unfinished transport.
 (require '[os :as os] '[io :as io] '[json :as json]
-         '[clojure.core :as core] '[clojure.string :as str])
+         '[clojure.core :as core] '[clojure.string :as str]
+         '[attractor.rt.error :as err])
 (def lg (let [configured (os/getenv "LG_EXECUTABLE")]
           (if (seq configured) configured (first os/args))))
 (def fixture "test/fixtures/codex_app_server.lg")
@@ -59,8 +60,8 @@
       stdin (.StdinPipe cmd)]
   (.Start cmd)
   (.Close stdin)
-  (let [waiter (core/future (try (str (.Wait cmd))
-                               (catch Object e (str e))))]
+  (let [waiter (core/future (err/try* (str (.Wait cmd))
+                               (catch :all e (str e))))]
     (assert (= ::pending (deref waiter 40 ::pending)))
     (let [result (deref waiter 2000 ::timeout)]
       (assert (not= ::timeout result))

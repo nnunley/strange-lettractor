@@ -1,6 +1,7 @@
 (ns attractor.embedded-review
   (:require [clojure.string :as str]
-            [attractor.context :as context]))
+            [attractor.context :as context]
+            [attractor.rt.error :as err]))
 
 (def max-report-bytes 16384)
 
@@ -47,12 +48,12 @@
   [review-fn]
   (when-not (fn? review-fn) (reject! :invalid-reviewer))
   (fn [node ctx graph logs-root]
-    (try
+    (err/try*
       (check-cancel! node)
       (let [report (review-fn node ctx graph logs-root)]
         (check-cancel! node)
         {:status :success :context_updates {"review.report" (checked-report report)}})
-      (catch Object e (failure node e)))))
+      (catch :all e (failure node e)))))
 
 (defn make-contextual-pair-gate
   "Bind a handler that validates both expected parallel branch outcomes before
@@ -67,7 +68,7 @@
     (reject! :invalid-reviewer-ids))
   (when-not (fn? adjudicate) (reject! :invalid-adjudicator))
   (fn [node ctx graph logs-root]
-    (try
+    (err/try*
       (check-cancel! node)
       (let [results (context/ctx-get ctx "parallel.results")]
         (when-not (and (vector? results) (= 2 (count results))
@@ -92,7 +93,7 @@
             {:status :fail :retryable false :category :review_changes_requested
              :failure_reason "Both reviewers and adjudication must approve"
              :context_updates updates})))
-      (catch Object e (failure node e)))))
+      (catch :all e (failure node e)))))
 
 (defn make-pair-gate
   "Reports-only adjudicator compatibility wrapper. Use make-contextual-pair-gate

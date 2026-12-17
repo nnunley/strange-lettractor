@@ -1,4 +1,4 @@
-(ns main (:require [attractor.llm :as llm] [http :as http] [json :as json]))
+(ns main (:require [attractor.llm :as llm] [http :as http] [json :as json] [attractor.rt.error :as err]))
 
 (defn client-for [base provider kind]
   (llm/make-client {:default_provider provider
@@ -10,13 +10,13 @@
   (mapv
     (fn [[provider kind category code attempts]]
       (let [delays (atom [])
-            error (try
+            error (err/try*
                     (doall (:events (llm/stream "test" "probe"
                                       {:client (client-for base provider kind) :max_retries 2
                                        :retry_policy {:jitter false :base_delay 0
                                                       :sleep_fn #(swap! delays conj %)}})))
                     nil
-                    (catch Object e (ex-data e)))
+                    (catch :all e (ex-data e)))
             counts (json/read-json (:body (http/request {:url (str base "/counts")})))
             n (get-in counts ["requests" (str provider "/" kind)])
             pass (and (= category (:category error)) (= code (:error_code error))
@@ -42,12 +42,12 @@
         controller (llm/make-abort-controller)
         scope (scope-open)
         worker (future
-                 (try
+                 (err/try*
                    (doall (:events (llm/stream "test" "probe"
                                      {:client (client-for base "openai" "held")
                                       :abort_signal (:signal controller) :max_retries 2})))
                    {:category :unexpected-success}
-                   (catch Object e (ex-data e))))]
+                   (catch :all e (ex-data e))))]
     (try
       (let [before (await-counts read-counts #(= 1 (get % "held")))
             _ ((:abort controller))

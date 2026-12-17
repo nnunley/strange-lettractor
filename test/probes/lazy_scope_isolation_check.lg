@@ -1,14 +1,14 @@
-(ns main (:require [clojure.core :as core] [os :as os]))
+(ns main (:require [clojure.core :as core] [os :as os] [attractor.rt.error :as err]))
 
 (defn check-case [lazy?]
   (let [parent (core/scope-open) gate (promise) entered (promise)
         job (core/future
               (deref gate)
-              (try
+              (err/try*
                 (if lazy?
                   (first (lazy-seq (deliver entered true) (core/sleep 1000) (list :done)))
                   (do (deliver entered true) (core/sleep 1000) :done))
-                (catch Object _ :canceled)))
+                (catch :all _ :canceled)))
         unrelated (core/scope-open)]
     (try
       (deliver gate true)

@@ -3,7 +3,8 @@
             [clojure.string :as str] [json :as json]
             [attractor.llm :as llm]
             [attractor.development-plan :as plan]
-            [attractor.development-planner :as planner]))
+            [attractor.development-planner :as planner]
+            [attractor.rt.error :as err]))
 
 (def task {:objective "Implement reading"
            :requirements [{:id "R1" :text "Read the requested files"}]
@@ -24,7 +25,7 @@
                :max_notes_tokens 400 :max_calls 64 :count_tokens #(count (bytes %))
                :client (llm/make-client {:providers {"mock" adapter} :default_provider "mock"})}}))
 
-(defn- reason [f] (try (f) nil (catch Object e (:reason (ex-data e)))))
+(defn- reason [f] (err/try* (f) nil (catch :all e (:reason (ex-data e)))))
 (defn- request-for [t] {:id "task" :task t :depth 0 :input_tokens 100 :input_budget 1000 :must_split false})
 
 (deftest small-task-uses-native-structured-generation-with-bounded-output
@@ -116,7 +117,7 @@
                   {:action "invented" :children []}
                   {:action "split" :children [{:objective "missing required fields"}]}]]
     (let [{:keys [requests options]} (setup (fn [_] output))
-          error (try ((planner/make-planner "mock/model" options) (request-for task)) nil
-                     (catch Object e e))]
+          error (err/try* ((planner/make-planner "mock/model" options) (request-for task)) nil
+                     (catch :all e e))]
       (is (some? error))
       (is (= 1 (count @requests))))))

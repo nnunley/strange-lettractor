@@ -8,7 +8,8 @@
             [attractor.pipeline :as pipeline]
             [attractor.status :as status]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn- logs [label]
   (str (os/temp-dir) "/attractor-skipped-" label "-" (System/nanoTime)))
@@ -19,7 +20,7 @@
     reg))
 
 (defn- error-data [f]
-  (try (f) nil (catch Object error (ex-data error))))
+  (err/try* (f) nil (catch :all error (ex-data error))))
 
 (deftest runtime-skip-normalization-and-file-precedence
   (doseq [skip-status [:skipped "skipped"]]

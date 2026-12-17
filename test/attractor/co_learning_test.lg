@@ -6,7 +6,8 @@
             [attractor.hub :as hub] [attractor.handlers :as handlers]
             [clojure.edn :as edn]
             [clojure.string :as str] [clojure.core :as core]
-            [io :as io] [os :as os] [json :as json]))
+            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn fixture-config [root]
   {:root root :working_dir (os/cwd) :iterations 2 :steps 1
@@ -57,9 +58,9 @@
                                   {:window_size 2 :stride 1 :threshold 0.75}))))
     (is (= [] (learning/select-windows trajectory scores
                  {:window_size 2 :stride 1 :threshold 0})))
-    (is (try (learning/select-windows trajectory (pop scores)
+    (is (err/try* (learning/select-windows trajectory (pop scores)
                {:window_size 2 :stride 1 :threshold 0.75})
-             false (catch Object _ true)))))
+             false (catch :all _ true)))))
 
 (deftest window-tail-and-invalid-reward
   (let [transitions (mapv #(hash-map :id (str %)) (range 4))
@@ -67,8 +68,8 @@
     (is (= [["1" "2" "3"]]
            (mapv :transition_ids (learning/select-windows transitions scores
                                   {:window_size 3 :stride 2 :threshold 0.9}))))
-    (is (try (learning/select-windows transitions (assoc-in scores [0 :reward] 2)
-               {:window_size 3 :stride 2 :threshold 0.9}) false (catch Object _ true)))))
+    (is (err/try* (learning/select-windows transitions (assoc-in scores [0 :reward] 2)
+               {:window_size 3 :stride 2 :threshold 0.9}) false (catch :all _ true)))))
 
 (defn offline-options [calls]
   {:session_options {:project_docs []
@@ -81,7 +82,7 @@
         config (assoc-in (fixture-config root) [:commands :train]
                           ["python3" "test/fixtures/co_learning.py" "train_fail_once"])
         options (offline-options calls)]
-    (is (try (learning/run! config options) false (catch Object _ true)))
+    (is (err/try* (learning/run! config options) false (catch :all _ true)))
     (is (= 1 @calls))
     (is (= 2 (:iteration (learning/run! config options))))
     (is (= 2 @calls))))
@@ -90,9 +91,9 @@
   (let [root (fixture-root) calls (atom 0)
         config (assoc-in (fixture-config root) [:commands :train]
                           ["python3" "test/fixtures/co_learning.py" "train_fail_once"])]
-    (is (try (learning/run! config (offline-options calls)) false (catch Object _ true)))
+    (is (err/try* (learning/run! config (offline-options calls)) false (catch :all _ true)))
     (io/spit (str root "/world.json") "{\"cursor\":99}")
-    (is (try (learning/run! config (offline-options calls)) false (catch Object _ true)))
+    (is (err/try* (learning/run! config (offline-options calls)) false (catch :all _ true)))
     (is (= 1 @calls))))
 
 (deftest resume-preserves-refinement-step-schedule
@@ -102,7 +103,7 @@
                    (assoc-in [:commands :train] ["python3" "test/fixtures/co_learning.py" "train_fail_once"]))
         options (assoc-in (offline-options calls) [:session_options :refiner_complete_fn]
                            (fn [_] (swap! passes inc) {:message {:content "{\"edits\":[]}"}}))]
-    (is (try (learning/run! config options) false (catch Object _ true)))
+    (is (err/try* (learning/run! config options) false (catch :all _ true)))
     (is (= 0 @passes))
     (is (= 2 (:harness_steps (learning/run! config options))))
     (is (= 4 @passes))))
@@ -111,7 +112,7 @@
   (let [root (fixture-root) calls (atom 0)
         config (assoc-in (fixture-config root) [:commands :train]
                          ["python3" "test/fixtures/co_learning.py" "train_reset_env"])]
-    (is (try (learning/run! config (offline-options calls)) false (catch Object _ true)))
+    (is (err/try* (learning/run! config (offline-options calls)) false (catch :all _ true)))
     (is (= 1 @calls))))
 
 (deftest cancellation-joins-training-process
@@ -120,8 +121,8 @@
                           ["python3" "test/fixtures/co_learning.py" "train_cancel"])
         options (assoc (offline-options calls) :cancelled?
                        #(io/file-exists? (str root "/training-entered")))]
-    (is (try (learning/run! config options) false
-             (catch Object e (= :cancelled (:category (ex-data e))))))
+    (is (err/try* (learning/run! config options) false
+             (catch :all e (= :cancelled (:category (ex-data e))))))
     (core/sleep 2100)
     (is (not (io/file-exists? (str root "/late-mutation"))))
     (is (= 1 @calls))))
@@ -136,10 +137,10 @@
                                       (throw (ex-info "cancelled model" {:category :cancelled})))
                                     (core/sleep 5) (recur)))}}
         config (fixture-config root)]
-    (is (try (learning/run! config options) false (catch Object _ true)))
+    (is (err/try* (learning/run! config options) false (catch :all _ true)))
     (is (= 1 @calls))
     (reset! entered false)
-    (is (try (learning/run! config options) false (catch Object _ true)))
+    (is (err/try* (learning/run! config options) false (catch :all _ true)))
     (is (= 1 @calls))))
 
 (deftest trainer-consumes-the-teacher-distribution

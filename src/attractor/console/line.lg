@@ -4,7 +4,8 @@
    Works on any stream, so transcript tests drive it with scripted input."
   (:require [clojure.string :as str] [clojure.core :as core] [async :as async] [io :as io]
             [term :as term] [attractor.console.tui :as tui]
-            [attractor.console.session :as session]))
+            [attractor.console.session :as session]
+            [attractor.rt.error :as err]))
 
 (defn- emit! [out lines]
   (doseq [line lines] (out line)))
@@ -24,13 +25,13 @@
         poll-ms (get opts :poll-ms 50)
         lines (async/chan)
         reader (core/future
-                 (try
+                 (err/try*
                    (loop []
                      (let [text (read-line* )]
                        (if (nil? text)
                          (async/>!! lines {:type :eof})
                          (do (async/>!! lines {:type :line :text text}) (recur)))))
-                   (catch Object e (async/>!! lines {:type :eof :error (str e)}))))]
+                   (catch :all e (async/>!! lines {:type :eof :error (str e)}))))]
     (emit! out (:lines (session/handle! console {:type :line :text "/help"})))
     (show-prompt prompt)
     (loop []

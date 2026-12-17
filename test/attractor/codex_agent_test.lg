@@ -3,14 +3,15 @@
             [harness.deadline :as deadline]
             [clojure.test :refer [deftest is]] [clojure.core :as core] [clojure.string :as str] [os :as os] [io :as io]
             [attractor.agents.codex :as worker]
-            [attractor.codex.transport :as transport]))
+            [attractor.codex.transport :as transport]
+            [attractor.rt.error :as err]))
 
 (deftest cancelled-startup-does-not-open-transport
   (let [opened (atom 0)]
     (with-redefs [transport/open! (fn [_] (swap! opened inc))]
       (is (= :cancelled (:category (ex-data
-            (try (worker/run! {:prompt "x" :cancelled? (fn [] true) :timeout_ms 10})
-                 (catch Object e e)))))))
+            (err/try* (worker/run! {:prompt "x" :cancelled? (fn [] true) :timeout_ms 10})
+                 (catch :all e e)))))))
     (is (= 0 @opened))))
 
 (deftest startup-observes-transport-failure-without-waiting-for-request-timeout
@@ -19,7 +20,7 @@
                   transport/send! (fn [_ _] (@callback "fixture EOF"))
                   transport/close! (fn [_] (reset! closed true))]
       (is (= :codex-protocol (:category (ex-data
-            (try (worker/run! {:prompt "x" :timeout_ms 1000}) (catch Object e e)))))))
+            (err/try* (worker/run! {:prompt "x" :timeout_ms 1000}) (catch :all e e)))))))
     (is @closed)
     (is (< (- (System/currentTimeMillis) started) 500))))
 
@@ -36,14 +37,14 @@
                       (when (= "turn/start" (get message "method"))
                         (@receive {"method" "turn/completed" "params" {"turn" {"status" "completed"}}}))))]
       (is (= :timeout (:category (ex-data
-            (try (worker/run! {:prompt "x" :timeout_ms 40}) (catch Object e e)))))))
+            (err/try* (worker/run! {:prompt "x" :timeout_ms 40}) (catch :all e e)))))))
     (is (not (some #{"turn/start"} @methods)))))
 
 ;; SCN-CODEX-AGENT: one owned app-server turn against the let-go fake child.
 (defn- command [mode]
   [(runtime-path/lg-path)
    (str (os/cwd) "/test/fixtures/codex_app_server.lg") mode])
-(defn- attempt [options] (try (worker/run! options) (catch Object e {:error (ex-data e) :message (ex-message e)})))
+(defn- attempt [options] (err/try* (worker/run! options) (catch :all e {:error (ex-data e) :message (ex-message e)})))
 
 (deftest completed-turn-streams-deltas-and-returns-text
   (let [events (atom [])

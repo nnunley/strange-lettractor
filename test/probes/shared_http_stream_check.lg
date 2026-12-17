@@ -3,7 +3,8 @@
             [attractor.handlers :as handlers] [attractor.nrepl-server :as nserver]
             [attractor.nrepl-client :as client] [attractor.execution :as execution]
             [attractor.ids :as ids] [http :as http] [json :as json]
-            [io :as io] [os :as os] [clojure.string :as str]))
+            [io :as io] [os :as os] [clojure.string :as str]
+            [attractor.rt.error :as err]))
 
 (defn ensure! [ok message] (when-not ok (throw (ex-info message {}))))
 (defn quote-shell [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
@@ -51,7 +52,7 @@
         connection (atom nil)]
     (try
       (let [ready (await-value #(do (ensure! (not (realized? worker)) (str "Fixture exited: " (pr-str (deref worker 0 nil))))
-                                    (try (fetch base "/ready") (catch Object _ nil))) some?)]
+                                    (err/try* (fetch base "/ready") (catch :all _ nil))) some?)]
         (ensure! (= token (get ready "token")) "Fixture port collision")
         (reset! connection (client/connect! {:host "127.0.0.1" :port (get ready "port")})))
       (let [request! #(client/request! @connection %)

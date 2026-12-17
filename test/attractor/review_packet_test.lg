@@ -1,7 +1,8 @@
 (ns attractor.review-packet-test
   (:require [clojure.test :refer [deftest is]] [clojure.string :as str]
             [json :as json] [io :as io] [os :as os]
-            [attractor.review-packet :as packet] [attractor.handlers :as handlers]))
+            [attractor.review-packet :as packet] [attractor.handlers :as handlers]
+            [attractor.rt.error :as err]))
 (defn fixture []
   (let [root (str (os/temp-dir) "/review-packet-" (random-uuid))]
     (io/mkdir root)
@@ -33,15 +34,15 @@
 (deftest missing-artifacts-and-overflow-do-not-return-partial-packets
   (let [root (fixture)]
     (is (= :review_packet_too_large
-           (try (packet/collect {} (assoc (options root) :max_bytes 10)) nil
-                (catch Object e (:category (ex-data e))))))
+           (err/try* (packet/collect {} (assoc (options root) :max_bytes 10)) nil
+                (catch :all e (:category (ex-data e))))))
     (is (= :review_packet_artifact_missing
-           (try (packet/collect {} (assoc (options root) :task_file "missing.md")) nil
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (packet/collect {} (assoc (options root) :task_file "missing.md")) nil
+                (catch :all e (:category (ex-data e))))))))
 (deftest cancellation-precedes-filesystem-and-git-access
   (is (= :cancelled
-         (try (packet/collect {:cancelled? (fn [] true)} {:working_dir "/missing" :max_bytes 1000}) nil
-              (catch Object e (:category (ex-data e)))))))
+         (err/try* (packet/collect {:cancelled? (fn [] true)} {:working_dir "/missing" :max_bytes 1000}) nil
+              (catch :all e (:category (ex-data e)))))))
 
 (deftest symlinks-are-reviewed-as-links-without-reading-their-target
   (let [root (fixture) outside (str (os/temp-dir) "/review-secret-" (random-uuid))]
@@ -62,5 +63,5 @@
                         (io/spit (str root "/code.txt") "changed during collection\n"))
                       result))]
       (is (= :review_packet_changed
-             (try (packet/collect {} (options root)) nil
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (packet/collect {} (options root)) nil
+                  (catch :all e (:category (ex-data e)))))))))

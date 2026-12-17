@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [attractor.ids]
             [attractor.parser :as p]
-            [attractor.pipeline :as pipeline] [os :as os]))
+            [attractor.pipeline :as pipeline] [os :as os]
+            [attractor.rt.error :as err]))
 
 (deftest test-linear-dot-parsing
   (testing "Parses a simple linear pipeline"
@@ -67,9 +68,9 @@ digraph Chaining {
         (is (= 10 (:weight e2)))))))
 
 (defn- parse-fails? [source]
-  (try
+  (err/try*
     (do (p/parse-dot source) false)
-    (catch Object _ true)))
+    (catch :all _ true)))
 
 (deftest test-strict-dot-subset-rejects-malformed-input
   (doseq [source

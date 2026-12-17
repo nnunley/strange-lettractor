@@ -10,7 +10,8 @@
             [attractor.validation :as validation]
             [attractor.workflow :as workflow]
             [clojure.string :as str]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn- tagged-diagnostics [errors]
   ;; resolve-values already carries the spec's rule name on each error.
@@ -146,16 +147,16 @@
                  (not (str/blank? checkpoint-path)))
     (snapshot-missing! "Workflow checkpoint is missing"
                        {:kind :checkpoint :path checkpoint-path}))
-  (try
+  (err/try*
     (os/canonical-path checkpoint-path)
-    (catch Object _
+    (catch :all _
       (snapshot-missing! "Workflow checkpoint is missing"
                          {:kind :checkpoint :path checkpoint-path}))))
 
 (defn- load-pinned-checkpoint! [resolved-checkpoint-path]
-  (try
+  (err/try*
     (context/load-checkpoint resolved-checkpoint-path)
-    (catch Object cause
+    (catch :all cause
       (snapshot-corrupt! "Workflow checkpoint cannot be read"
                          {:kind :checkpoint
                           :path resolved-checkpoint-path

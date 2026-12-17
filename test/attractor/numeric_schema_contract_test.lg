@@ -1,6 +1,7 @@
 (ns attractor.numeric-schema-contract-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (deftest multiple-of-does-not-round-away-remainders
   (doseq [[value divisor] [[0.1000000000000001 0.1]
@@ -37,5 +38,5 @@
                     (fn [] ((:object (llm/stream-object "fixture/model" "amount" schema
                                        {:client client}))))]]
       (is (= :no-object-generated
-             (try (invoke) :unexpected-success
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (invoke) :unexpected-success
+                  (catch :all e (:category (ex-data e)))))))))

@@ -9,7 +9,8 @@
             [attractor.pipeline :as pipeline]
             [attractor.agents.backend :as backend]
             [attractor.agents.claude :as claude]
-            [attractor.agents.codex :as codex]))
+            [attractor.agents.codex :as codex]
+            [attractor.rt.error :as err]))
 
 (deftest agent-command-reads-prompt-file-and-streams-worker-events
   (let [path (str (os/temp-dir) "/claude-cli-" (random-uuid) ".txt")
@@ -85,8 +86,8 @@
       (doseq [node [{:resolved_fidelity "full"}
                     {:attractor.tool-hooks/invocation {:pre "hook"}}]]
         (is (= :configuration_error
-               (try (run node "prompt" nil) nil
-                    (catch Object error (:category (ex-data error))))))))
+               (err/try* (run node "prompt" nil) nil
+                    (catch :all error (:category (ex-data error))))))))
     (is (= 1 (count @calls)))))
 
 (deftest agent-error-is-a-nonzero-cli-exit
@@ -106,8 +107,8 @@
     (with-redefs [pipeline/run (fn [& _] (swap! calls inc) {:status :success})
                   os/exit (fn [_] nil)]
       (is (= :configuration_error
-             (try (with-out-str (cli/cmd-run ["examples/hello.dot" "--agent"])) nil
-                  (catch Object error (:category (ex-data error)))))))
+             (err/try* (with-out-str (cli/cmd-run ["examples/hello.dot" "--agent"])) nil
+                  (catch :all error (:category (ex-data error)))))))
     (is (zero? @calls))))
 
 (deftest dot-run-selects-codex-through-the-same-backend

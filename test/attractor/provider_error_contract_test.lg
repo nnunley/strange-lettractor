@@ -1,5 +1,5 @@
 (ns attractor.provider-error-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (deftest server-failures-are-not-reclassified-by-service-names
   (doseq [message ["safety service unavailable" "billing database unavailable"
@@ -45,10 +45,10 @@
 
 (deftest anthropic-native-error-type-survives-normalization
   (let [body "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}"
-        error (try (llm/anthropic-complete
+        error (err/try* (llm/anthropic-complete
                      {:model "fixture" :api_key "fixture-only" :messages []
                       :transport (fn [_] {:status 429 :body body})})
-                   nil (catch Object e e))
+                   nil (catch :all e e))
         data (ex-data error)]
     (is (= :rate-limit (:category data)))
     (is (true? (:retryable data)))

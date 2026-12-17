@@ -1,5 +1,5 @@
 (ns attractor.schema-reference-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (deftest reference-fragments-decode-before-pointer-tokens
   (doseq [[reference key] [["#/$defs/a%20b" "a b"]
@@ -44,9 +44,9 @@
              3 {:$defs {:choices [true true]} :$ref "#/$defs/choices/0"})))
     (doseq [index ["00" "01" "99999999999999999999999999999999999999" "2" "-" "-1"]]
       (let [reference (str array-path index)
-            result (try (llm/validate-json-schema 3
+            result (err/try* (llm/validate-json-schema 3
                           (assoc valid-schema :$ref reference))
-                        (catch Object _ :unexpected-exception))]
+                        (catch :all _ :unexpected-exception))]
         (is (= [false (str "Unresolved schema reference: " reference)] result))))
     (doseq [index ["0" "1"]]
       (is (true? (first (llm/validate-json-schema 3

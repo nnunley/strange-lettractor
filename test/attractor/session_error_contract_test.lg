@@ -1,10 +1,11 @@
 (ns attractor.session-error-contract-test
   (:require [clojure.test :refer [deftest is testing]]
             [attractor.agent :as agent]
-            [attractor.execution :as execution]))
+            [attractor.execution :as execution]
+            [attractor.rt.error :as err]))
 
 (defn caught [f]
-  (try (f) nil (catch Object e e)))
+  (err/try* (f) nil (catch :all e e)))
 
 (defn event-types [session]
   (mapv :type (agent/session-events session)))
@@ -115,8 +116,8 @@
       (is (false? ((get-in @session [:llm_abort_controller :signal :aborted?]))))
       (is (false? @(:cleanup_started @session)))
       (is (= "recovered"
-             (try (agent/process-input! session "second")
-                  (catch Object e [:failed (ex-data e)]))))
+             (err/try* (agent/process-input! session "second")
+                  (catch :all e [:failed (ex-data e)]))))
       (is (= 3 @calls))
       (is (= [:user :user :assistant :user :assistant]
              (mapv :type (:history @session))))
@@ -161,8 +162,8 @@
     (is (= 3 (count (:history @session))))
     (is (= :idle (:state @child)))
     (is (= "child works"
-           (try (agent/process-input! child "continue")
-                (catch Object e [:failed (ex-data e)]))))
+           (err/try* (agent/process-input! child "continue")
+                (catch :all e [:failed (ex-data e)]))))
     (is (= 0 @cleanups))
     (agent/close-session! session)
     (is (= :closed (:state @child)))

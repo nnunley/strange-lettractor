@@ -1,7 +1,8 @@
 (ns attractor.repair-test
   (:require [clojure.test :refer [deftest is]] [clojure.core :as core]
             [attractor.repair :as repair] [clojure.string :as str]
-            [io :as io] [os :as os] [json :as json]))
+            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn fixture []
   (let [root (str (os/cwd) "/attractor_runs/repair-supervisor-test-" (System/nanoTime))]
@@ -77,8 +78,8 @@
   (let [cfg (config (fixture)) callbacks {:complete (fn [_] (answer "tool_use")) :emit (fn [_])}
         a (repair/start! cfg callbacks)]
     (try
-      (let [other (try {:supervisor (repair/start! cfg callbacks)}
-                       (catch Object e {:category (:category (ex-data e))}))]
+      (let [other (err/try* {:supervisor (repair/start! cfg callbacks)}
+                       (catch :all e {:category (:category (ex-data e))}))]
         (when-let [b (:supervisor other)] (repair/stop! b) (deref (:done b) 3000 nil))
         (is (= :repair-in-use (:category other))))
       (finally (repair/stop! a) (deref (:done a) 3000 nil)))

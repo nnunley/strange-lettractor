@@ -7,7 +7,8 @@
             [attractor.llm :as llm]
             [attractor.operation-owner :as owner]
             [clojure.string :as str]
-            [json :as json]))
+            [json :as json]
+            [attractor.rt.error :as err]))
 
 (def refiner-system-prompt
   "You are Attractor's Continual Harness refinement engine.
@@ -69,16 +70,16 @@ Return ONLY a valid JSON object with this exact schema:
     (let [trimmed (str/trim raw-text)
           parse-object (fn [text] (let [parsed (json/read-json text)] (when (map? parsed) parsed)))]
       ;; Parse the full JSON first: code fences inside string values are data.
-      (try (parse-object trimmed)
-           (catch Object _
-             (try
+      (err/try* (parse-object trimmed)
+           (catch :all _
+             (err/try*
                (if-let [fenced (re-find #"(?s)```(?:json)?\s*(.*?)\s*```" trimmed)]
                  (parse-object (second fenced))
                  (let [start (str/index-of trimmed "{") end (str/last-index-of trimmed "}")]
                    (when (and (not (str/starts-with? trimmed "["))
                               (not (str/starts-with? trimmed "{")) start end (<= start end))
                      (parse-object (subs trimmed start (inc end))))))
-               (catch Object _ nil)))))))
+               (catch :all _ nil)))))))
 
 (defn format-trajectory-window [history window-size]
   (let [turns (or history [])
@@ -211,7 +212,7 @@ Return ONLY a valid JSON object with this exact schema:
                 (owner/finish! operation)
                 results)
               (finally
-                (try (owner/close! operation) (catch Object _ nil))
+                (err/try* (owner/close! operation) (catch :all _ nil))
                 (compare-and-set! cell operation nil)))
             result {:summary (:summary (last proposals)) :passes proposals
                     :applied_edits (vec (mapcat :applied_edits proposals))}]
@@ -230,12 +231,12 @@ Return ONLY a valid JSON object with this exact schema:
   [session]
   (when-let [pending (:pending_refinement @session)]
     (swap! session dissoc :pending_refinement)
-    (try
+    (err/try*
       (when (or (:abort_signaled @session) (= :closed (:state @session)))
         (throw (ex-info "Refinement cancelled" {:category :cancelled})))
       (harness/apply-snapshot! (:harness @session) (:snapshot pending) (:candidate pending))
       {:type :refine_complete :trigger (:trigger pending) :result (:result pending)}
-      (catch Object e {:type :refine_error :category (:category (ex-data e)) :error (ex-message e)})
+      (catch :all e {:type :refine_error :category (:category (ex-data e)) :error (ex-message e)})
       (finally (reset! (:interactive_refinement @session) nil)))))
 
 (defn request-interactive!
@@ -256,21 +257,21 @@ Return ONLY a valid JSON object with this exact schema:
               (throw (ex-info "Harness is frozen" {:category :harness-frozen})))
             (when-not (compare-and-set! (:interactive_refinement @session) nil job)
               (throw (ex-info "Refinement already running" {:category :refiner-busy})))
-            (try
+            (err/try*
               (when @(:refinement_owner @session)
                 (throw (ex-info "Refinement already running" {:category :refiner-busy})))
               (let [operation (owner/start! {:check! check! :cleanup! (fn [] nil)})]
                 (reset! (:refinement_owner @session) operation)
                 {:snapshot @(:harness @session) :history (:history @session) :config (:config @session)
                  :model (:model @session) :client (:llm_client @session) :operation operation})
-              (catch Object e
+              (catch :all e
                 (reset! (:interactive_refinement @session) nil)
                 (throw e)))))
         operation (:operation captured)]
-    (try
+    (err/try*
     (core/future
       (let [outcome
-            (try
+            (err/try*
               (let [planned
                     (owner/invoke! operation
                       (fn []
@@ -294,9 +295,9 @@ Return ONLY a valid JSON object with this exact schema:
                                       :applied_edits (vec (mapcat :applied_edits passes))}}))))]
                 (owner/finish! operation)
                 {:planned planned})
-              (catch Object e {:error e})
+              (catch :all e {:error e})
               (finally
-                (try (owner/close! operation) (catch Object _ nil))
+                (err/try* (owner/close! operation) (catch :all _ nil))
                 (compare-and-set! (:refinement_owner @session) operation nil)))
             event
             (lifecycle session
@@ -314,8 +315,8 @@ Return ONLY a valid JSON object with this exact schema:
                         (apply-pending-locked! session))))))]
         ;; Operation is drained before callbacks, which may close this session.
         (when event (event-fn event))))
-      (catch Object e
-        (try (owner/close! operation) (catch Object _ nil))
+      (catch :all e
+        (err/try* (owner/close! operation) (catch :all _ nil))
         (compare-and-set! (:refinement_owner @session) operation nil)
         (compare-and-set! (:interactive_refinement @session) job nil)
         (throw e)))

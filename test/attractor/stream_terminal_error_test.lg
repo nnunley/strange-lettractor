@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [io :as io]
             [json :as json]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (def fixtures
   [{:provider "openai" :stream #(llm/openai-stream % "offline")
@@ -38,7 +39,7 @@
   (apply str (map #(str "data: " (json/write-json (wire-value %)) "\n\n") frames)))
 
 (defn- caught [f]
-  (try (f) nil (catch Object e e)))
+  (err/try* (f) nil (catch :all e e)))
 
 (defn- client [provider transport]
   (llm/make-client {:default_provider provider

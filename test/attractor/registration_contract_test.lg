@@ -1,7 +1,8 @@
 (ns attractor.registration-contract-test
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.core :as core] [clojure.string :as str]
-            [json :as json] [attractor.auth :as auth] [attractor.mcp :as mcp]))
+            [json :as json] [attractor.auth :as auth] [attractor.mcp :as mcp]
+            [attractor.rt.error :as err]))
 
 (def callers
   [{:name :auth :failure :auth-registration-failed :transport-error :auth-transport-error
@@ -12,7 +13,7 @@
                                                        {:client_name "fixture" :custom "preserved"}))}])
 
 (defn outcome [register response]
-  (try (register (fn [_] response)) (catch Object error (ex-data error))))
+  (err/try* (register (fn [_] response)) (catch :all error (ex-data error))))
 
 (deftest registration-response-contract-for-both-callers
   (doseq [{:keys [name register failure]} callers]
@@ -47,15 +48,15 @@
 
 (deftest registration-transports-are-bounded-and-redacted
   (doseq [{:keys [register transport-error]} callers]
-    (let [result (try (register (fn [_] (throw (ex-info "never-expose" {:token "never-expose"}))))
-                     (catch Object error (ex-data error)))]
+    (let [result (err/try* (register (fn [_] (throw (ex-info "never-expose" {:token "never-expose"}))))
+                     (catch :all error (ex-data error)))]
       (is (= transport-error (:category result)))
       (is (not (str/includes? (pr-str result) "never-expose")))))
   (with-redefs [auth/default-timeout-ms 5]
     (doseq [{:keys [register transport-error]} callers]
-      (let [result (try (register (fn [_] (core/sleep 100)
+      (let [result (err/try* (register (fn [_] (core/sleep 100)
                                    {:status 201 :body "{\"client_id\":\"late-id\"}"}))
-                       (catch Object error (ex-data error)))]
+                       (catch :all error (ex-data error)))]
         (is (= transport-error (:category result)))))))
 
 (deftest failed-registration-stops-authorization-and-closes-listener
@@ -63,7 +64,7 @@
         listener {:port 12345}]
     (with-redefs [auth/start-listener (fn [_ _] listener)
                   auth/close-code-listener! (fn [server] (swap! closed conj server))]
-      (let [error (try
+      (let [error (err/try*
                     (auth/authorize
                       (fn [request] (swap! calls conj (:url request))
                         {:status 500 :body "{\"client_id\":\"rejected-id\"}"})
@@ -74,7 +75,7 @@
                       {:pkce-run (fn [_] "challenge")
                        :on-url #(swap! urls conj %)
                        :store {:store #(swap! stored conj %)}})
-                    (catch Object e (ex-data e)))]
+                    (catch :all e (ex-data e)))]
         (is (= :auth-registration-failed (:category error)))
         (is (= ["https://fixture.invalid/register"] @calls))
         (is (empty? @urls))

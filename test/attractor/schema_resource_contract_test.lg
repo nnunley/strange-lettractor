@@ -1,6 +1,7 @@
 (ns attractor.schema-resource-contract-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- valid? [value schema & [options]]
   (first (llm/validate-json-schema value schema options)))
@@ -114,8 +115,8 @@
                    :schema_base_uri "https://example.org/root"
                    :schema_registry {"https://example.org/positive" {:type "integer" :minimum 1}}}
           schema {:$ref "positive"}
-          outcome (fn [f] (try {:output (f)}
-                              (catch Object e {:category (:category (ex-data e))})))
+          outcome (fn [f] (err/try* {:output (f)}
+                              (catch :all e {:category (:category (ex-data e))})))
           expected (if (= text "3") {:output 3} {:category :no-object-generated})]
       (is (= expected (outcome #(:output (llm/generate-object "fixture/model" "json" schema options)))))
       (is (= expected (outcome #((:object (llm/stream-object "fixture/model" "json" schema options)))))))))

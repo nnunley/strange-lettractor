@@ -1,4 +1,4 @@
-(ns attractor.operation-owner (:require [clojure.core :as core] [async :as async]))
+(ns attractor.operation-owner (:require [clojure.core :as core] [async :as async] [attractor.rt.error :as err]))
 
 (def ^:dynamic *current-owner* nil)
 (defn- closed-error [] (ex-info "operation is closed" {:category :operation-closed}))
@@ -13,7 +13,7 @@
   ;; parent must be observed explicitly or an idle coordinator would spin.
   (if (core/scope-cancelled?)
     (cancelled-error)
-    (try ((:check! o)) nil (catch Object e e))))
+    (err/try* ((:check! o)) nil (catch :all e e))))
 (defn- unwrap [r] (if (contains? r :err) (throw (:err r)) (:ok r)))
 (defn- drain! [o & [terminal?]]
   ;; Attempt drains act only on an open attempt. A terminal drain always runs
@@ -21,10 +21,10 @@
   ;; even when the last attempt was already drained.
   (let [scope (first (swap-vals! (:scope o) (fn [_] nil)))]
     (when (or scope terminal?)
-      (let [err (try (binding [*current-owner* (:identity o)] ((:cleanup! o)))
-                     nil (catch Object e e))
+      (let [err (err/try* (binding [*current-owner* (:identity o)] ((:cleanup! o)))
+                     nil (catch :all e e))
             join-err (when scope
-                       (try (core/scope-close! scope 0) nil (catch Object e e)))]
+                       (err/try* (core/scope-close! scope 0) nil (catch :all e e)))]
         (or err join-err)))))
 
 (defn- terminal! [o primary]
@@ -49,7 +49,7 @@
   (when-not @(:scope o) (reset! (:scope o) (core/scope-open)))
   (let [result (promise)]
     (core/future
-      (deliver result (try {:ok ((:fn cmd))} (catch Object e {:err e}))))
+      (deliver result (err/try* {:ok ((:fn cmd))} (catch :all e {:err e}))))
     (loop []
       (let [control (checked o)]
         (cond
@@ -70,7 +70,7 @@
           :else (do (core/sleep 1) (recur)))))))
 
 (defn- coordinator! [o]
-  (try
+  (err/try*
     (reset! (:scope o) (core/scope-open))
     (loop []
       (when (= :running (:status @(:state o)))
@@ -89,7 +89,7 @@
               ;; otherwise re-check control every few milliseconds.
               (async/alts! [(:wake o) (async/timeout 5)]))))
         (recur)))
-    (catch Object e (terminal! o e))))
+    (catch :all e (terminal! o e))))
 
 (defn start!
   "Start a parent-scoped coordinator with check! and cleanup! callbacks.

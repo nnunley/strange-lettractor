@@ -3,7 +3,8 @@
             [clojure.core :as core]
             [io :as io]
             [os :as os]
-            [attractor.patch :as patch]))
+            [attractor.patch :as patch]
+            [attractor.rt.error :as err]))
 
 (defn make-environment
   "Construct an execution environment from caller-owned operations.
@@ -221,11 +222,11 @@
           pattern (if rooted
                     (subs pattern 1)
                     pattern)]
-      (try
+      (err/try*
         {:negated negated
          :match_path (or rooted (str/includes? pattern "/"))
          :regex (re-pattern (glob-regex-source pattern))}
-        (catch Object error
+        (catch :all error
           (throw (ex-info (str "Invalid grep glob: " error)
                           {:category :grep-failed
                            :glob_filter glob-filter})))))))
@@ -298,9 +299,9 @@
   [root requested-path pattern case-insensitive glob-filter max-results
    output-mode]
   (let [regex
-        (try
+        (err/try*
           (re-pattern (str (when case-insensitive "(?i)") pattern))
-          (catch Object error
+          (catch :all error
             (throw (ex-info (str "Invalid grep pattern: " error)
                             {:category :grep-failed :pattern pattern}))))
         compiled-glob (compile-glob-filter glob-filter)
@@ -606,10 +607,10 @@
                   primary-error (atom nil)
                   command-result (atom nil)
                   remove-owned (fn [& args]
-                                 (try (apply os/sh args)
-                                      (catch Object error {:exit -1 :error (ex-message error)
+                                 (err/try* (apply os/sh args)
+                                      (catch :all error {:exit -1 :error (ex-message error)
                                                            :data (ex-data error)})))]
-              (try
+              (err/try*
                 (let [file-result (os/sh "/usr/bin/mktemp" (str directory "/input.XXXXXXXX"))]
                   (when-not (= 0 (:exit file-result))
                     (throw (ex-info "Unable to create private stdin file" {:category :stdin-temp-create :stderr (:err file-result)})))
@@ -622,7 +623,7 @@
                       (str "/bin/bash --noprofile --norc -p -c " (shell-quote command)
                            " < " (shell-quote @payload))
                       timeout-ms requested-dir env-vars)))
-                (catch Object error (reset! primary-error error) (throw error))
+                (catch :all error (reset! primary-error error) (throw error))
                 (finally
                   (let [remove-result (when @payload (remove-owned "/bin/rm" "-f" "--" @payload))
                         directory-result (remove-owned "/bin/rmdir" "--" directory)
@@ -644,9 +645,9 @@
                       (doseq [scope scopes]
                         (reset! (:closed scope) true)
                         (doseq [[command-id marker] @(:active_commands scope)]
-                          (try
+                          (err/try*
                             (io/spit marker "")
-                            (catch Object error
+                            (catch :all error
                               (swap! signal-errors conj
                                      {:command_id command-id :error (str error)})))))
                       scopes)))
@@ -829,9 +830,9 @@
                   :cancelled (:cancelled result)})))))
        :glob
        (fn [pattern path]
-         (try
+         (err/try*
            (native-glob (path-for (or path ".")) path pattern)
-           (catch Object error
+           (catch :all error
              (throw
                (ex-info
                  (str "glob failed: " error)

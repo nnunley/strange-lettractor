@@ -5,7 +5,8 @@
    user's behalf. Completion requires a completed turn."
   (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [os :as os]
             [attractor.codex.transport :as transport]
-            [attractor.operation-owner :as operation]))
+            [attractor.operation-owner :as operation]
+            [attractor.rt.error :as err]))
 
 (defn- fail! [category message & [data]]
   (throw (ex-info message (merge {:category category :source :codex} data))))
@@ -79,7 +80,7 @@
           stopping (atom false)
           owner (operation/start!
                   {:check! (fn []
-                             (try
+                             (err/try*
                                (when (and (cancelled?) @turn (nil? @cancel-observed))
                                  (reset! cancel-observed (System/currentTimeMillis)))
                                ;; A running turn may send its protocol interrupt. The
@@ -90,7 +91,7 @@
                                         (not (core/scope-cancelled?)))
                                  nil
                                  (check!))
-                               (catch Object e (reset! stopping true) (throw e))))
+                               (catch :all e (reset! stopping true) (throw e))))
                    :cleanup! (fn []
                                ;; Publication and cleanup elect one owner. An open
                                ;; finishing after this fence closes its own handle.
@@ -101,7 +102,7 @@
                                            (>= (System/currentTimeMillis) deadline))
                                      (assoc handle :shutdown-ms 0)
                                      handle)))))})]
-      (try
+      (err/try*
         (operation/invoke! owner
           (fn []
             (let [handle (transport/open!
@@ -126,9 +127,9 @@
             (loop []
                 (cond
                   (realized? done) nil
-                  (cancelled?) (do (try (transport/send! @t {"id" (swap! next-id inc) "method" "turn/interrupt"
+                  (cancelled?) (do (err/try* (transport/send! @t {"id" (swap! next-id inc) "method" "turn/interrupt"
                                                              "params" {"threadId" @thread "turnId" @turn}})
-                                        (catch Object _ nil))
+                                        (catch :all _ nil))
                                    (deref done 2000 nil)
                                    (fail! :cancelled "Codex agent cancelled"))
                   :else (do (check!) (core/sleep 10) (recur))))
@@ -143,10 +144,10 @@
           (if (or (core/scope-cancelled?) (cancelled?))
             (fail! :cancelled "Codex agent cancelled")
             (throw e)))
-        (catch Object e
+        (catch :all e
           (case (:category (ex-data e))
             :operation-cancelled (fail! :cancelled "Codex agent cancelled")
             :operation-closed (do (check!) (throw e))
             (throw e)))
         (finally
-          (try (operation/close! owner) (catch Object _ nil)))))))
+          (err/try* (operation/close! owner) (catch :all _ nil)))))))

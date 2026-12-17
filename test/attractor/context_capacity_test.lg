@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]]
             [attractor.agent :as agent] [attractor.llm :as llm]
             [attractor.context-discovery :as capacity] [http :as http]
-            [attractor.profiles :as profiles] [attractor.execution :as execution]))
+            [attractor.profiles :as profiles] [attractor.execution :as execution]
+            [attractor.rt.error :as err]))
 
 (defn trial [observations options]
   (let [remaining (atom observations) probes (atom []) windows (atom [])
@@ -129,10 +130,10 @@
                    {:context_window_size nil} {:context_discovery_timeout_ms 0}
                    {:context_discovery_timeout_ms 60001}]]
     (let [initialized (atom false)
-          result (try (agent/make-session
+          result (err/try* (agent/make-session
                         (assoc options :execution_env
                                (execution/make-environment {:initialize #(reset! initialized true)})))
-                      (catch Object e (ex-data e)))]
+                      (catch :all e (ex-data e)))]
       (is (= :configuration (:category result)))
       (is (false? @initialized)))))
 
@@ -149,7 +150,7 @@
                    :llm_client (llm/make-client {:providers {"custom" adapter}})
                    :project_docs [] :max_subagent_depth 0
                    :execution_env (execution/make-environment {})})
-        job (future (try (agent/process-input! session "hello") (catch Object e :failed)))]
+        job (future (err/try* (agent/process-input! session "hello") (catch :all e :failed)))]
     (try
       (is (true? (deref started 1000 false)))
       (agent/abort-session! session)
@@ -169,7 +170,7 @@
                    :require_context_discovery true :project_docs [] :max_subagent_depth 0
                    :execution_env (execution/make-environment {})})]
     (try
-      (let [result (try (agent/process-input! session "hello") (catch Object e (ex-data e)))]
+      (let [result (err/try* (agent/process-input! session "hello") (catch :all e (ex-data e)))]
         (is (= :context-discovery (:category result)))
         (is (= 0 @calls)))
       (finally (agent/close-session! session)))))

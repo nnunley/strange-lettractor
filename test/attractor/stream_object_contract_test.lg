@@ -1,6 +1,7 @@
 (ns attractor.stream-object-contract-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (def schema {:type "object" :properties {:name {:type "string"}}
              :required ["name"]})
@@ -13,9 +14,9 @@
                             [finish])))
         result (llm/stream-object "fixture/model" "name" schema
                  {:client (llm/make-client {:providers {"fixture" adapter}})})]
-    (try
+    (err/try*
       {:partials (vec (:objects result)) :object ((:object result))}
-      (catch Object e {:category (:category (ex-data e))}))))
+      (catch :all e {:category (:category (ex-data e))}))))
 
 (deftest finish-without-response-validates-accumulated-text
   (let [result (streamed-object ["{\"name\":\"Ad" "a\"}"]
@@ -49,8 +50,8 @@
           client (llm/make-client {:providers {"fixture" adapter}})
           generated (llm/generate-object "fixture/model" "json" schema {:client client})
           streamed (llm/stream-object "fixture/model" "json" schema {:client client})
-          outcome (fn [] (try {:output ((:object streamed))}
-                             (catch Object e {:category (:category (ex-data e))})))]
+          outcome (fn [] (err/try* {:output ((:object streamed))}
+                             (catch :all e {:category (:category (ex-data e))})))]
       (is (= {:output expected} (select-keys generated [:output])))
       (is (= {:output expected} (outcome)))
       ;; Re-reading a completed value must retain its successful state.
@@ -73,8 +74,8 @@
           result (llm/stream-object "fixture/model" "json" schema
                    {:client (llm/make-client {:providers {"fixture" adapter}})})]
       (is (= category
-             (try ((:object result)) :unexpected-success
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* ((:object result)) :unexpected-success
+                  (catch :all e (:category (ex-data e)))))))))
 
 (deftest cancellation-closes-structured-stream-and-prevents-final-object
   (let [controller (llm/make-abort-controller)
@@ -93,5 +94,5 @@
     ;; Cleanup must happen even while the consumer is idle, before another read.
     (is (= :closed (deref closed 2000 :not-closed)))
     (is (= :abort
-           (try ((:object result)) :unexpected-object
-                (catch Object error (:category (ex-data error))))))))
+           (err/try* ((:object result)) :unexpected-object
+                (catch :all error (:category (ex-data error))))))))

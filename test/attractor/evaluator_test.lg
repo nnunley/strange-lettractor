@@ -5,7 +5,8 @@
             [clojure.string :as str]
             [attractor.evaluator :as eval]
             [attractor.harness :as harness]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 (deftest eval-code-basic-and-env-test
   ;; Basic arithmetic & string operations
@@ -92,14 +93,14 @@
     (is (false? @marker))))
 
 (deftest compilation-rejects-top-level-execution
-  (let [error (try (eval/compile-tool-fn "(do (fn [args env] 1))") nil (catch Object e e))]
+  (let [error (err/try* (eval/compile-tool-fn "(do (fn [args env] 1))") nil (catch :all e e))]
     (is (some? error))))
 
 (deftest tool-exceptions-are-never-replayed
   (let [calls (atom 0)
         tool (eval/make-dynamic-tool "fails" "" {}
                (fn [& args] (swap! calls inc) (throw (ex-info "failure" {}))))]
-    (try ((:executor tool) {} {}) (catch Object _ nil))
+    (err/try* ((:executor tool) {} {}) (catch :all _ nil))
     (is (= 1 @calls))))
 
 (deftest recursive-and-macro-loops-cancel-and-join
@@ -116,5 +117,5 @@
         host {:definition {:name "shell" :description "host shell" :parameters {:type "object"}} :executor (fn [_ _] "host")}]
     (profiles/register-tool! registry host)
     (harness/apply-edit! h {:kind "tool" :id "shell" :action "create" :content "(fn [args env] 42)"})
-    (is (some? (try (eval/load-harness-tools! registry h) nil (catch Object e e))))
+    (is (some? (err/try* (eval/load-harness-tools! registry h) nil (catch :all e e))))
     (is (= host (profiles/registry-get registry "shell")))))

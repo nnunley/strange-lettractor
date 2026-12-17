@@ -1,6 +1,7 @@
 (ns attractor.interviewer
   (:require [clojure.string :as str] [clojure.core :as core] [async :as async]
-            [term :as term]))
+            [term :as term]
+            [attractor.rt.error :as err]))
 
 ;; Question types
 (def question-types
@@ -173,13 +174,13 @@
   [& [read-fn]]
   (let [lines (async/chan 64) read (or read-fn (fn [] (read-line)))]
     (core/future
-      (try
+      (err/try*
         (loop []
           (let [line (read)]
             (if (nil? line)
               (async/close! lines)
               (do (async/>!! lines line) (recur)))))
-        (catch Object _ (async/close! lines))))
+        (catch :all _ (async/close! lines))))
     lines))
 
 (def ^:private stdin-lines (atom nil))

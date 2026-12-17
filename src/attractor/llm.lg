@@ -12,7 +12,8 @@
             [attractor.providers :as providers]
             [attractor.schema.dialects :as schema-dialects]
             [attractor.schema.resources :as schema-resources]
-            [attractor.operation-owner :as owner]))
+            [attractor.operation-owner :as owner]
+            [attractor.rt.error :as err]))
 
 (defn- response-header [response header-name]
   (let [headers (or (:headers response) {})
@@ -66,9 +67,9 @@
 (defn- invoke-transport
   "Call the HTTP transport, normalizing raw failures with transport-failure."
   [transport options]
-  (try
+  (err/try*
     (transport options)
-    (catch Object e (throw (transport-failure e)))))
+    (catch :all e (throw (transport-failure e)))))
 
 (defn- http-date-delay [text]
   (let [current (.UTC (now))
@@ -112,18 +113,18 @@
 
 (defn- parse-retry-after [response]
   (when-let [value (response-header response "Retry-After")]
-    (try
+    (err/try*
       (let [text (str/trim (str value))]
-        (try (let [delay (double (parse-double text))]
+        (err/try* (let [delay (double (parse-double text))]
                ;; Infinity minus itself is NaN; finite values subtract to zero.
                (when (and (>= delay 0.0) (zero? (- delay delay))) delay))
-             (catch Object _ (http-date-delay text))))
-      (catch Object _ nil))))
+             (catch :all _ (http-date-delay text))))
+      (catch :all _ nil))))
 
 (defn- error-body-map [body]
-  (try
+  (err/try*
     (if (map? body) body (json/read-json (str body)))
-    (catch Object _ nil)))
+    (catch :all _ nil)))
 
 (defn- error-field [body-map key]
   (or (get-in body-map ["error" key])
@@ -219,8 +220,8 @@
   "Parse a provider's non-streaming success body, raising a normalized
    malformed-body error unless it is a JSON object."
   [provider body-text]
-  (let [parsed (try (json/read-json (str body-text))
-                    (catch Object e
+  (let [parsed (err/try* (json/read-json (str body-text))
+                    (catch :all e
                       (throw (malformed-body-error provider body-text e))))]
     (if (map? parsed)
       parsed
@@ -265,7 +266,7 @@
                          {"anthropic-version" "2023-06-01"}
                          {"Content-Type" "application/json"})
                        (providers/auth-headers p key protocol))]
-    (try
+    (err/try*
       (let [resp (http/request {:method :get :url url :headers headers})
             status (:status resp)
             body-str (str (:body resp))]
@@ -284,7 +285,7 @@
           (do
             (println (str "Failed to fetch models from " p " (" url "): HTTP " status))
             [])))
-      (catch Object e
+      (catch :all e
         (println (str "Error querying models from " p " (" url "): " e))
         []))))
 
@@ -447,12 +448,12 @@
             supplied-arguments (get function-data "arguments")
             raw-arguments (if arguments-present? supplied-arguments "{}")
             arguments (if (string? raw-arguments)
-                        (try (json/read-json raw-arguments)
+                        (err/try* (json/read-json raw-arguments)
                              ;; Preserve malformed provider output so the tool
                              ;; execution layer can return an error result. An
                              ;; empty map could pass a permissive schema and
                              ;; incorrectly execute a side-effecting tool.
-                             (catch Object _ raw-arguments))
+                             (catch :all _ raw-arguments))
                         raw-arguments)]
         (cond->
           {:id (or (get tool-call "call_id") (get tool-call "id") "")
@@ -815,14 +816,14 @@
              (do
                (when-not (and (string? encoded) (not (empty? encoded)))
                  (invalid-tool-image! :invalid-base64))
-               (try (when-not (= encoded (base64-encode (base64-decode encoded)))
+               (err/try* (when-not (= encoded (base64-encode (base64-decode encoded)))
                       (invalid-tool-image! :invalid-base64))
-                    (catch Object _ (invalid-tool-image! :invalid-base64)))
+                    (catch :all _ (invalid-tool-image! :invalid-base64)))
                encoded)
-             (try
+             (err/try*
                (when (nil? raw) (invalid-tool-image! :invalid-raw-image))
                (base64-encode raw)
-               (catch Object _ (invalid-tool-image! :invalid-raw-image))))}))
+               (catch :all _ (invalid-tool-image! :invalid-raw-image))))}))
 
 (defn tool-result-images
   "Accepts a tool-result map; validates attachment fields independently of text. Returns
@@ -1632,7 +1633,7 @@
 (defn anthropic-complete [request & [api-key base-url]]
   (let [{:keys [url headers payload]}
         (anthropic-request-data request api-key base-url)]
-    (try
+    (err/try*
         (let [transport (or (:transport request) http/request)
               resp (invoke-transport transport
                      (transport-request-options
@@ -1646,7 +1647,7 @@
           (if (and (number? status) (not= status 200))
             (raise-provider-error! "anthropic" resp)
             (normalize-anthropic-response request (parse-response-body "anthropic" body-str))))
-        (catch Object e (throw e)))))
+        (catch :all e (throw e)))))
 
 ;; Gemini native generateContent adapter.
 (defn- gemini-content-part [part]
@@ -1885,7 +1886,7 @@
 (defn gemini-complete [request & [api-key base-url]]
   (let [{:keys [url headers payload]}
         (gemini-request-data request api-key base-url)]
-    (try
+    (err/try*
         (let [transport (or (:transport request) http/request)
               resp (invoke-transport transport
                      (transport-request-options
@@ -1897,7 +1898,7 @@
           (if (and (number? status) (not= status 200))
             (raise-provider-error! "gemini" resp)
             (normalize-gemini-response request (parse-response-body "gemini" body-str))))
-        (catch Object e (throw e)))))
+        (catch :all e (throw e)))))
 
 ;; Unified Client Complete
 (defn complete [request & [client-opts]]
@@ -1949,10 +1950,10 @@
                                        (sse-field-value line 5)))
 
                     (str/starts-with? line "retry:")
-                    (let [retry-value (try
+                    (let [retry-value (err/try*
                                         (parse-long
                                           (str/trim (sse-field-value line 6)))
-                                        (catch Object _ nil))]
+                                        (catch :all _ nil))]
                       (step more (if (some? retry-value)
                                    (assoc state :retry retry-value)
                                    state)))
@@ -1972,7 +1973,7 @@
         close! (fn []
                  (when-not (first (swap-vals! closed (fn [_] true)))
                    (when (and (some? body) (not (string? body)))
-                     (try (io/close body) (catch Object _ nil)))))]
+                     (err/try* (io/close body) (catch :all _ nil)))))]
     (when (fn? (:register_stream_close request))
       ((:register_stream_close request) close!))
     close!))
@@ -2027,8 +2028,8 @@
   ([events provider close! finished? delivered?]
    (lazy-seq
      (if-let [remaining (if delivered?
-                          (try (seq events)
-                               (catch Object e
+                          (err/try* (seq events)
+                               (catch :all e
                                  ;; A failure while reading later frames (stream-read
                                  ;; timeout, reset) is the stream's terminal error.
                                  ;; Before any event is delivered the failure
@@ -2037,8 +2038,8 @@
                                  (list {:type :error :error (transport-failure e) :raw nil :read_failure true})))
                           ;; Before delivery the failure still throws, typed, so
                           ;; the opener's retry policy can decide.
-                          (try (seq events)
-                               (catch Object e (throw (transport-failure e)))))]
+                          (err/try* (seq events)
+                               (catch :all e (throw (transport-failure e)))))]
        (let [event (first remaining)]
          (if (= :error (:type event))
            (do
@@ -2071,13 +2072,13 @@
       (let [closed (atom false)
             close! (fn []
                      (when-not (first (swap-vals! closed (fn [_] true)))
-                       (try (io/close body) (catch Object _ nil))))]
+                       (err/try* (io/close body) (catch :all _ nil))))]
         (try
           ;; Publish ownership before a potentially blocking read. A cancelled
           ;; operation may invoke this immediately, or concurrently with finally.
           (when (fn? (:register_stream_close request))
             ((:register_stream_close request) close!))
-          (let [text (try (io/slurp body) (catch Object _ nil))]
+          (let [text (err/try* (io/slurp body) (catch :all _ nil))]
             ;; A broken body must not erase HTTP status/retry classification.
             (raise-provider-error! provider (assoc response :body text)))
           (finally (close!)))))))
@@ -2267,9 +2268,9 @@
       (assoc (dissoc call :arguments_present) :arguments
              (if (and (not arguments-present?) (str/blank? arguments))
                {}
-               (try
+               (err/try*
                  (json/read-json arguments)
-                 (catch Object _ arguments))))
+                 (catch :all _ arguments))))
       (and arguments-present? (string? arguments))
       (assoc :raw_arguments arguments))))
 
@@ -2484,8 +2485,8 @@
           (let [raw-args (or (:partial_json block) "")
                 args (if (not (contains? block :partial_json))
                        (if (contains? block "input") (get block "input") {})
-                       (try (json/read-json raw-args)
-                            (catch Object _ raw-args)))
+                       (err/try* (json/read-json raw-args)
+                            (catch :all _ raw-args)))
                 tool-call {:id (or (get block "id") "")
                            :name (or (get block "name") "")
                            :arguments args
@@ -3067,9 +3068,9 @@
       (if (fn? value) (boolean (value)) (boolean value)))
     (fn? signal) (boolean (signal))
     :else
-    (try
+    (err/try*
       (boolean @signal)
-      (catch Object _ false))))
+      (catch :all _ false))))
 
 (defn- abort-error []
   (ex-info "The LLM operation was aborted"
@@ -3120,9 +3121,9 @@
 (defn- close-active-stream! [control]
   (when-let [close-fn (first (swap-vals! (:stream_closer control)
                                          (fn [_] nil)))]
-    (try
+    (err/try*
       (close-fn)
-      (catch Object _ nil)))
+      (catch :all _ nil)))
   nil)
 
 (defn- register-stream-close! [control generation close-fn]
@@ -3186,7 +3187,7 @@
     (owner/close! o)))
 
 (defn- close-owner-quietly! [control]
-  (try (close-owner! control) (catch Object _ nil)))
+  (err/try* (close-owner! control) (catch :all _ nil)))
 
 (defn- close-stream! [control]
   ;; Public close joins cleanup but never throws: a consumer closing from a
@@ -3282,9 +3283,9 @@
                        (core/sleep (long (* delay-seconds 1000.0)))))
         on-retry (or (:on_retry policy) (fn [_ _ _] nil))]
     (loop [attempt 0]
-      (let [result (try
+      (let [result (err/try*
                      {:value (operation)}
-                     (catch Object e {:error e}))]
+                     (catch :all e {:error e}))]
         (if-let [error (:error result)]
           (let [data (or (ex-data error) {})
                 retryable (if-let [should-retry (:should_retry policy)]
@@ -3360,8 +3361,8 @@
     arguments))
 
 (defn- repair-tool-arguments [tool tool-call repair control]
-  (let [validated (try {:arguments (validated-tool-arguments tool tool-call)}
-                       (catch Object error {:error error}))]
+  (let [validated (err/try* {:arguments (validated-tool-arguments tool tool-call)}
+                       (catch :all error {:error error}))]
     (if-let [error (:error validated)]
       (if repair
         (do
@@ -3385,14 +3386,14 @@
         tool (find-tool tools tool-name)]
     (if (nil? tool)
       (tool-error-result tool-call (str "Unknown tool: " tool-name))
-      (try
+      (err/try*
         (let [arguments (repair-tool-arguments tool tool-call repair control)]
           (check-operation! control)
           {:tool_call_id (or (:id tool-call) (get tool-call "id") "")
            :tool_name tool-name
            :content ((:execute tool) arguments)
            :is_error false})
-        (catch Object e
+        (catch :all e
           (check-operation! control)
           (tool-error-result tool-call (str "Tool error (" tool-name "): " e)))))))
 
@@ -3494,7 +3495,7 @@
           control (owned-control options)
           retry-policy (controlled-retry-policy control retry-policy)
           outcome
-          (try
+          (err/try*
             {:ok
       (loop [conversation messages
              round-number 0
@@ -3545,13 +3546,13 @@
                      next-steps
                      next-total))
             (generate-result response tool-results next-steps next-total))))}
-            (catch Object error {:error error}))
+            (catch :all error {:error error}))
           ;; The operation is over: cooperative descendants polling the combined
           ;; abort signal must see it before the owner joins them. Cleanup never
           ;; masks the primary failure, but a cleanup error on an otherwise
           ;; successful operation still surfaces.
           _ (elect-terminal! control (if (contains? outcome :error) :error :complete))
-          cleanup-error (try (close-owner! control) nil (catch Object e e))]
+          cleanup-error (err/try* (close-owner! control) nil (catch :all e e))]
       (when (contains? outcome :error) (throw (:error outcome)))
       (when cleanup-error (throw cleanup-error))
       (:ok outcome))))
@@ -3823,10 +3824,10 @@
     ;; rationalize preserves integers and interprets a float's shortest decimal
     ;; representation exactly. No tolerance may erase a nonzero remainder, and
     ;; converting the operands to doubles loses large integer parity.
-    (try
+    (err/try*
       (integer? (/ (rationalize value) (rationalize divisor)))
       ;; Non-finite values are not JSON numbers and cannot be rationalized.
-      (catch Object _ false))))
+      (catch :all _ false))))
 
 (defn- validate-number-schema [value schema]
   (let [minimum (field schema :minimum)
@@ -3933,14 +3934,14 @@
    :schema_default_dialect selects a dialect for undeclared documents.
    Resource identifiers are never downloaded implicitly."
   [value schema & [options]]
-  (try
+  (err/try*
     (let [options (assoc (or options {}) :schema_active_keyword?
                          (schema-dialects/resource-keyword-selector options))
           state (schema-resources/initial-state schema options)
           state (schema-dialects/preflight state options validate-json-schema*)
           [valid? reason] (validate-json-schema* value schema state)]
       [valid? reason])
-    (catch Object e
+    (catch :all e
       (if (contains? #{:cyclic-schema-reference :invalid-schema-reference
                        :invalid-schema-dialect} (:category (ex-data e)))
         [false (:reason (ex-data e))]
@@ -3962,10 +3963,10 @@
       :else candidate)))
 
 (defn- parse-validated-object [text schema & [options]]
-  (let [parsed (try
-                 (try (json/read-json text)
-                      (catch Object _ (json/read-json (unfenced-json text))))
-                 (catch Object e
+  (let [parsed (err/try*
+                 (err/try* (json/read-json text)
+                      (catch :all _ (json/read-json (unfenced-json text))))
+                 (catch :all e
                    (throw (ex-info "No object generated: response was not valid JSON"
                                    {:category :no-object-generated
                                     :cause (str e)}))))
@@ -4005,7 +4006,7 @@
 (defn- safe-stream-tail [events control step-deadline]
   (lazy-seq
     (when-not (= :closed @(:terminal_reason control))
-      (try
+      (err/try*
         (let [remaining
               (controlled-invoke
                 control false #(seq events) step-deadline)]
@@ -4016,7 +4017,7 @@
               (reset! (:step_deadline control) nil)
               (close-active-stream! control)
               nil)))
-        (catch Object e
+        (catch :all e
           (reset! (:step_deadline control) nil)
           (close-active-stream! control)
           (cond
@@ -4027,7 +4028,7 @@
 (defn- open-stream-events
   [client request retry-policy control step-deadline]
   (let [result
-        (try
+        (err/try*
           {:opened
            (retry
              (fn []
@@ -4051,7 +4052,7 @@
                       {:empty true}))
                  step-deadline))
              retry-policy)}
-          (catch Object error {:error error}))]
+          (catch :all error {:error error}))]
     (if-let [error (:error result)]
       (do
         (reset! (:step_deadline control) nil)
@@ -4302,11 +4303,11 @@
       :else invalid-partial-value)))
 
 (defn- parse-partial-object [text schema]
-  (try
+  (err/try*
     (let [parsed (json/read-json (repair-partial-json text))
           partial (partial-value-for-schema parsed schema)]
       (when-not (= invalid-partial-value partial) partial))
-    (catch Object _ nil)))
+    (catch :all _ nil)))
 
 (defn- stream-object-updates [events schema state options]
   (mapcat
@@ -4336,7 +4337,7 @@
           (let [final-text (if (some? (:response event))
                              (response-text (:response event))
                              @(:text state))]
-            (try
+            (err/try*
               (let [final-object (parse-validated-object final-text schema options)]
                 (reset! (:error state) nil)
                 ;; The envelope distinguishes completed JSON null/false from
@@ -4345,7 +4346,7 @@
                 (if (= final-object @(:partial state))
                   []
                   (do (reset! (:partial state) final-object) [final-object])))
-              (catch Object error
+              (catch :all error
                 (reset! (:error state) error)
                 []))))
 

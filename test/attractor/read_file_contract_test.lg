@@ -1,7 +1,8 @@
 (ns attractor.read-file-contract-test
   (:require [clojure.test :refer [deftest is]] [clojure.string :as str]
             [clojure.edn :as edn] [attractor.execution :as execution]
-            [io :as io] [os :as os]))
+            [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 
 ;; SCN-CAL-READ-FILE: native reader classification, not image decoding.
 (def png-base64 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6foAAAAASUVORK5CYII=")
@@ -13,7 +14,7 @@
   (let [handle (io/open path :write)]
     (try (io/write! handle bytes) (finally (io/close! handle)))))
 (defn- read-error [reader path]
-  (try (reader path nil nil) nil (catch Object error error)))
+  (err/try* (reader path nil nil) nil (catch :all error error)))
 
 (deftest image-signatures-preserve-exact-bytes-and-ignore-extensions
   (let [{:keys [root env]} (fixture) reader (:read_file env)]
@@ -26,7 +27,7 @@
                ["webp.bin" (byte-array [82 73 70 70 4 0 0 0 87 69 66 80]) "image/webp"]
                ["webp-utf8-size.bin" (byte-array [82 73 70 70 194 160 0 0 87 69 66 80 88]) "image/webp"]]]
         (write-bytes! (str root "/" path) bytes)
-        (let [result (try (reader path 999 0) (catch Object error {:reader-error (str error)}))]
+        (let [result (err/try* (reader path 999 0) (catch :all error {:reader-error (str error)}))]
           (is (map? result))
           (is (= mime (:image_media_type result)))
           (is (= (base64-encode bytes) (:image_base64 result)))

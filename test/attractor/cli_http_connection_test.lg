@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]] [clojure.string :as str] [json :as json] [http :as http]
             [attractor.cli :as cli] [attractor.hub :as hub]
             [attractor.server :as server] [attractor.nrepl-client :as remote]
-            [attractor.nrepl-server :as nserver]))
+            [attractor.nrepl-server :as nserver]
+            [attractor.rt.error :as err]))
 
 (deftest standalone-http-owns-one-shared-hub-and-cleans-up-on-exit
   (doseq [failure [nil :http :nrepl]]
@@ -22,7 +23,7 @@
                       http/serve (fn [handler _]
                                    (is (= 200 (:status (handler {:request-method :get :path "/pipelines"}))))
                                    (when (= :http failure) (throw (ex-info "HTTP failed" {:category :http}))))]
-          (is (= failure (try (cli/cmd-serve ["--mock"]) nil (catch Object e (:category (ex-data e)))))))
+          (is (= failure (err/try* (cli/cmd-serve ["--mock"]) nil (catch :all e (:category (ex-data e)))))))
         (is (= (not= :nrepl failure) @listener-closed))
         (is (= (not= :nrepl failure) @remote-closed))
         (is (= :stopped (get-in (deref (hub/request! h {:id "after" :op :workflow/list}) 1000 {}) [:error :category])))
@@ -34,7 +35,7 @@
     (with-redefs [hub/start! (fn [_] (throw (ex-info "Unexpected startup" {:category :wrong-startup})))
                   server/start-server (fn [_] (throw (ex-info "Legacy startup" {:category :wrong-startup})))
                   remote/connect! (fn [_] (throw (ex-info "Network startup" {:category :wrong-startup})))]
-      (is (= :configuration_error (try (cli/cmd-serve args) nil (catch Object e (:category (ex-data e)))))))))
+      (is (= :configuration_error (err/try* (cli/cmd-serve args) nil (catch :all e (:category (ex-data e)))))))))
 
 (deftest attached-http-uses-the-existing-hub-and-closes-on-server-exit
   (doseq [fail? [false true]]
@@ -50,8 +51,8 @@
                                    (reset! response (handler {:path "/pipelines" :request-method :get}))
                                    (when fail? (throw (ex-info "Bind failed" {:category :bind-error}))))]
           (is (= (when fail? :bind-error)
-                 (try (cli/cmd-serve ["--connect" "4555" "--port" "127.0.0.1:7071"]) nil
-                      (catch Object e (:category (ex-data e)))))))
+                 (err/try* (cli/cmd-serve ["--connect" "4555" "--port" "127.0.0.1:7071"]) nil
+                      (catch :all e (:category (ex-data e)))))))
         (is (= {:host "127.0.0.1" :port 4555} @address))
         (is @closed)
         (is (= 200 (:status @response)))
@@ -64,7 +65,7 @@
     (with-redefs [remote/connect! (fn [_] (throw (ex-info "Network startup" {:category :wrong-startup})))
                   server/start-server (fn [_] (throw (ex-info "Legacy startup" {:category :wrong-startup})))]
       (is (= :configuration_error
-             (try (cli/cmd-serve args) nil (catch Object e (:category (ex-data e)))))))))
+             (err/try* (cli/cmd-serve args) nil (catch :all e (:category (ex-data e)))))))))
 
 (deftest serve-startup-displays-an-accessible-api-endpoint
   (doseq [[address expected] [[nil "http://127.0.0.1:7070/pipelines"]

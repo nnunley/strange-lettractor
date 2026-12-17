@@ -5,7 +5,8 @@
             [json :as json]
             [io :as io]
             [os :as os]
-            [attractor.status :as status]))
+            [attractor.status :as status]
+            [attractor.rt.error :as err]))
 
 ;; Default file-backing threshold: 100KB
 (def file-backing-threshold (* 100 1024))
@@ -96,9 +97,9 @@
     (reduce (fn [copied [key nested-value]]
               (let [key-path (conj path :map-key)
                     copied-key
-                    (try
+                    (err/try*
                       (copy-context-value key key-path)
-                      (catch Object error
+                      (catch :all error
                         (if (= :unsupported-context-value
                                (:category (ex-data error)))
                           (unsupported-context-value! key-path)
@@ -127,9 +128,9 @@
     (reduce (fn [copied member]
               (let [member-path (conj path :set-member)
                     copied-member
-                    (try
+                    (err/try*
                       (copy-context-value member member-path)
-                      (catch Object error
+                      (catch :all error
                         (if (= :unsupported-context-value
                                (:category (ex-data error)))
                           (unsupported-context-value! member-path)
@@ -139,12 +140,12 @@
             value)
 
     :else
-    (try
+    (err/try*
       (let [copied (edn/read-string (pr-str value))]
         (if (= value copied)
           copied
           (unsupported-context-value! path)))
-      (catch Object error
+      (catch :all error
         (if (= :unsupported-context-value (:category (ex-data error)))
           (throw error)
           (unsupported-context-value! path))))))
@@ -286,9 +287,9 @@
 
 (defn- validate-edn-round-trip! [data serialized]
   (let [round-tripped
-        (try
+        (err/try*
           (edn/read-string serialized)
-          (catch Object cause
+          (catch :all cause
             (throw (ex-info "Artifact value is not EDN-serializable"
                             {:category :unsupported-artifact-value
                              :cause (str cause)}))))]
@@ -320,9 +321,9 @@
                  (if (io/file-exists? current) current
                      (str base-dir "/artifacts/index.edn"))))]
     (if (and path (io/file-exists? path))
-      (try (let [index (edn/read-string (io/slurp path))]
+      (err/try* (let [index (edn/read-string (io/slurp path))]
              (if (map? index) (or (:artifacts index) {}) {}))
-           (catch Object _ {}))
+           (catch :all _ {}))
       {})))
 
 (defn- write-index! [base-dir artifacts]
@@ -389,11 +390,11 @@
                       _ (io/mkdir art-dir)
                       file-path (str art-dir "/" id ".edn")
                       temp-path (str file-path ".tmp-" (ids/uuid-text))]
-                  (try
+                  (err/try*
                     (io/spit temp-path serialized)
                     (move-artifact-file! temp-path file-path)
                     file-path
-                    (catch Object cause
+                    (catch :all cause
                       (when (io/file-exists? temp-path)
                         (io/delete-file temp-path))
                       (throw cause))))
@@ -530,9 +531,9 @@
 ;; Load a checkpoint (Section 5.3)
 (defn load-checkpoint [path]
   (let [raw (io/slurp path)
-        data (try
+        data (err/try*
                (edn/read-string raw)
-               (catch Object _ (json/read-json raw)))
+               (catch :all _ (json/read-json raw)))
         context-values (or (checkpoint-field data :context_values)
                            (checkpoint-field data :context)
                            {})]

@@ -1,7 +1,8 @@
 (ns hub-host-check
   (:require [attractor.execution :as execution] [attractor.ids :as ids]
             [attractor.nrepl-client :as client] [os :as os] [io :as io]
-            [clojure.string :as str] [http :as http] [json :as json]))
+            [clojure.string :as str] [http :as http] [json :as json]
+            [attractor.rt.error :as err]))
 (defn ensure! [v m] (when-not v (throw (ex-info m {}))))
 (defn quote-shell [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
 (defn check-http! [binary root port connection]
@@ -14,7 +15,7 @@
       (let [deadline (+ (System/nanoTime) 5000000000)]
         (loop []
           (ensure! (not (realized? worker)) (str "HTTP adapter exited: " (pr-str (deref worker 0 nil))))
-          (when-not (= 200 (try (:status (http/request {:url (str base "/pipelines") :timeout {:request 1}})) (catch Object _ nil)))
+          (when-not (= 200 (err/try* (:status (http/request {:url (str base "/pipelines") :timeout {:request 1}})) (catch :all _ nil)))
             (ensure! (< (System/nanoTime) deadline) "HTTP adapter never became ready")
             (sleep 20) (recur))))
       (let [reply (http/request {:url (str base "/pipelines") :method :post :timeout {:request 3}

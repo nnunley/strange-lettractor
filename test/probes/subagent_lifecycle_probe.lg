@@ -2,7 +2,8 @@
   (:require [attractor.agent :as agent]
             [attractor.execution :as execution]
             [attractor.profiles :as profiles]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn probe-cancellation []
   (let [entered (promise)
@@ -58,7 +59,7 @@
                                  {:message {:role :assistant :content "orphan output"}
                                   :tool_calls []})})]
     (agent/close-session! parent)
-    (try
+    (err/try*
       (let [id (:agent_id (agent/spawn-subagent! parent {:task "after shutdown"}))
             child (get-in @parent [:subagents id :session])]
         (try
@@ -69,7 +70,7 @@
                 :child-state (:state @child)
                 :provider-calls @calls}))
           (finally (agent/close-subagent! parent id))))
-      (catch Object e (prn {:probe :closed-parent :rejected (ex-data e)})))))
+      (catch :all e (prn {:probe :closed-parent :rejected (ex-data e)})))))
 
 (defn probe-completion-send []
   (let [parent-ref (atom nil)

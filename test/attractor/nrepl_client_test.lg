@@ -1,6 +1,7 @@
 (ns attractor.nrepl-client-test
   (:require [clojure.test :refer [deftest is]] [attractor.nrepl-client :as client]
-            [bencode :as bencode] [net :as net]))
+            [bencode :as bencode] [net :as net]
+            [attractor.rt.error :as err]))
 
 (deftest lost-and-malformed-replies-close-the-connection-and-mark-uncertainty
   (doseq [[read-reply category] [[(fn [] nil) :connection-closed]
@@ -12,8 +13,8 @@
       (with-redefs [bencode/write! (fn [_ message] (reset! sent message))
                     bencode/read! (fn [_ _] (read-reply))
                     net/close! (fn [_] (reset! socket-closed true))]
-        (let [error (try (client/request! connection {:id "submit" :op :workflow/run :dot_source "digraph G {}"}) nil
-                         (catch Object e (ex-data e)))]
+        (let [error (err/try* (client/request! connection {:id "submit" :op :workflow/run :dot_source "digraph G {}"}) nil
+                         (catch :all e (ex-data e)))]
           (is (= category (:category error)))
           (is (true? (:outcome_unknown error)))
           (is (= "submit" (:request_id error)))
@@ -22,5 +23,5 @@
           (is @(:closed connection))
           (is (false? @(:lock connection)))
           (is (= :connection-closed
-                 (try (client/request! connection {:op :workflow/list}) nil
-                      (catch Object e (:category (ex-data e)))))))))))
+                 (err/try* (client/request! connection {:op :workflow/list}) nil
+                      (catch :all e (:category (ex-data e)))))))))))

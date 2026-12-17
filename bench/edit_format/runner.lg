@@ -3,7 +3,8 @@
             [attractor.llm :as llm] [attractor.execution :as execution]
             [attractor.workflow :as workflow] [clojure.string :as str]
             [clojure.edn :as edn] [http :as http] [json :as json]
-            [io :as io] [os :as os]))
+            [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 
 (def settings {:model "qwen3.8-27b" :base_url "http://ndn.local:8080/v1"
                :temperature 0.2 :max_tokens 1600 :max_tool_rounds 4
@@ -85,17 +86,17 @@
                  (fn [args]
                    (validate-path args)
                    (let [before (io/slurp path)]
-                     (try
+                     (err/try*
                        (let [result ((:edit_file environment) filename (get args "old_string")
                                       (get args "new_string") false)]
                          (swap! edits conj {:args args :matched true
                                             :before_hash (workflow/sha256-text before)}) result)
-                       (catch Object e
+                       (catch :all e
                          (swap! edits conj {:args args :matched false :error (str e)
                                             :before_hash (workflow/sha256-text before)})
                          (throw e))))))]
         started (System/currentTimeMillis)
-        attempt (try
+        attempt (err/try*
                   {:result (llm/generate (:model settings)
                              (str "Read " filename " with read_file, then make the requested change with edit_file. "
                                   "Preserve unrelated code and whitespace. Use tools, not a suggested patch. "
@@ -104,7 +105,7 @@
                                     {:client client :tools tools
                                      :provider_options {:ollama {:seed (:seed run)
                                                                :parallel_tool_calls false}}}))}
-                  (catch Object e {:error (str e)}))
+                  (catch :all e {:error (str e)}))
         elapsed (- (System/currentTimeMillis) started)
         final-source (io/slurp path)
         _ ((:cleanup environment))

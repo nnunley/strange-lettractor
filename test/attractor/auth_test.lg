@@ -7,7 +7,8 @@
             [os :as os]
             [json :as json]
             [net :as net]
-            [attractor.auth :as auth]))
+            [attractor.auth :as auth]
+            [attractor.rt.error :as err]))
 
 ;; ---------------------------------------------------------------------------
 ;; PKCE.
@@ -30,8 +31,8 @@
         (is true))))
 
 (deftest pkce-challenge-run-failure-fails-closed
-  (let [err (try (auth/pkce-challenge "abc" (fn [_] (throw (ex-info "no openssl" {}))))
-                 (catch Object e e))]
+  (let [err (err/try* (auth/pkce-challenge "abc" (fn [_] (throw (ex-info "no openssl" {}))))
+                 (catch :all e e))]
     (is (= :auth-pkce-unavailable (:category (ex-data err))))))
 
 (deftest authorization-url-carries-required-parameters
@@ -88,12 +89,12 @@
         boom {:run-command (fn [_ _] (throw (ex-info "no helper" {})))}
         store (auth/osxkeychain-store boom)]
     (doseq [op [(:store store) (:fetch store) (:erase store)]]
-      (let [err (try (op {:host "h" :username "u" :secret "s"}) (catch Object e e))]
+      (let [err (err/try* (op {:host "h" :username "u" :secret "s"}) (catch :all e e))]
         (is (= :auth-store-failed (:category (ex-data err)))))))
   (let [{:keys [run]} (recording-runner
                         {"get" {:exit 1 :out "" :err "denied"}})
         store (auth/osxkeychain-store {:run-command run})]
-    (let [err (try ((:fetch store) {:host "h" :username "u"}) (catch Object e e))]
+    (let [err (err/try* ((:fetch store) {:host "h" :username "u"}) (catch :all e e))]
       (is (= :auth-store-failed (:category (ex-data err)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -150,11 +151,11 @@
     (is (= 1 (count @calls)))))
 
 (deftest exchange-rejects-non-200-even-with-token-body
-  (let [err (try (auth/exchange-code
+  (let [err (err/try* (auth/exchange-code
                    (fn [_] {:status 503 :headers {"content-type" "application/json"}
                             :body (json/write-json {:access_token "must-not-escape"})})
                    "https://api.example/t/" "c" "http://127.0.0.1:9/callback" "cid" "v")
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :auth-exchange-failed (:category (ex-data err))))
     (is (not (str/includes? (pr-str err) "must-not-escape")))))
 
@@ -208,7 +209,7 @@
 (deftest listener-times-out-cleanly
   (let [server (auth/start-listener "st-1" {:port 0 :timeout-ms 200})]
     (try
-      (let [err (try (auth/await-code! server 1000) (catch Object e e))]
+      (let [err (err/try* (auth/await-code! server 1000) (catch :all e e))]
         (is (= :auth-timeout (:category (ex-data err)))))
       (finally (auth/close-code-listener! server)))))
 
@@ -327,7 +328,7 @@
 (deftest authorize-preserves-consent-options-through-discovery
   (let [seen-url (atom nil)
         calls (atom [])]
-    (try
+    (err/try*
       (auth/authorize
         (fake-discovery-transport calls) "https://api.example/mcp/trading"
         {:client-id "cid" :access-type "offline" :prompt "consent"}
@@ -335,7 +336,7 @@
          :on-url (fn [url]
                    (reset! seen-url url)
                    (throw (ex-info "stop after inspecting authorization URL" {})))})
-      (catch Object _ nil))
+      (catch :all _ nil))
     (is (some? @seen-url))
     (is (str/includes? (str @seen-url) "access_type=offline"))
     (is (str/includes? (str @seen-url) "prompt=consent"))))
@@ -345,7 +346,7 @@
         port (atom nil)
         store {:store (fn [entry] (swap! stored conj entry) nil)
                :fetch (fn [_] nil) :erase (fn [_] nil)}
-        err (try
+        err (err/try*
               (auth/authorize
                 (fn [_] {:status 200 :headers {"content-type" "application/json"}
                          :body (json/write-json {:access_token "tok-access"
@@ -368,19 +369,19 @@
                              (net/read! connection 4096)
                              (net/close! connection)
                              nil))})
-              (catch Object e e))]
+              (catch :all e e))]
     (is (= :auth-validation-failed (:category (ex-data err))))
     (is (not (str/includes? (pr-str err) "tok-refresh")))
     (is (empty? @stored))
-    (is (= :refused (try (let [connection (net/dial "127.0.0.1" @port)]
+    (is (= :refused (err/try* (let [connection (net/dial "127.0.0.1" @port)]
                            (net/close! connection)
                            :open)
-                         (catch Object _ :refused))))))
+                         (catch :all _ :refused))))))
 
 (deftest listener-rejects-blank-expected-state
-  (let [err (try (auth/start-listener "" {:port 0}) (catch Object e e))]
+  (let [err (err/try* (auth/start-listener "" {:port 0}) (catch :all e e))]
     (is (= :auth-configuration (:category (ex-data err)))))
-  (let [err (try (auth/start-listener nil {:port 0}) (catch Object e e))]
+  (let [err (err/try* (auth/start-listener nil {:port 0}) (catch :all e e))]
     (is (= :auth-configuration (:category (ex-data err))))))
 
 (deftest discovered-http-endpoints-refused
@@ -393,8 +394,8 @@
                          :body (json/write-json {:authorization_endpoint "https://auth.example/o"
                                                  :token_endpoint "http://api.example/t/"
                                                  :token_endpoint_auth_methods_supported ["none"]})})))
-        err (try (auth/resolve-endpoints transport "https://api.example/x" {})
-                 (catch Object e e))]
+        err (err/try* (auth/resolve-endpoints transport "https://api.example/x" {})
+                 (catch :all e e))]
     (is (= :auth-endpoint-not-https (:category (ex-data err))))))
 
 (deftest confidential-method-refused-before-listener
@@ -409,20 +410,20 @@
                          :body (json/write-json {:authorization_endpoint "https://auth.example/o"
                                                  :token_endpoint "https://api.example/t/"
                                                  :token_endpoint_auth_methods_supported ["client_secret_basic"]})})))
-        err (try (auth/authorize transport "https://api.example/x" {}
+        err (err/try* (auth/authorize transport "https://api.example/x" {}
                                  {:service-id "s" :timeout-ms 1000})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :auth-policy-mismatch (:category (ex-data err))))
     ;; No listener side effects needed: failure precedes any browser step.
     (is (= 2 (count @calls)))))
 
 (deftest exchange-error-carries-code-not-content
-  (let [err (try (auth/exchange-code
+  (let [err (err/try* (auth/exchange-code
                    (fn [_] {:status 400 :headers {"content-type" "application/json"}
                             :body (json/write-json {:error {:code "bad"
                                                             :description "reflected <secret>"}})})
                    "https://api.example/t/" "c" "http://127.0.0.1:9/callback" "cid" "v")
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :auth-exchange-failed (:category (ex-data err))))
     (is (= "bad" (:error-code (ex-data err))))
     (is (not (str/includes? (pr-str (ex-data err)) "reflected")))))
@@ -437,8 +438,8 @@
                     (swap! calls conj request)
                     {:status 200 :headers {"content-type" "application/json"}
                      :body (json/write-json {:authorization_servers ["http://auth.example"]})})
-        err (try (auth/resolve-endpoints transport "https://api.example/x" {})
-                 (catch Object e e))]
+        err (err/try* (auth/resolve-endpoints transport "https://api.example/x" {})
+                 (catch :all e e))]
     (is (= :auth-endpoint-not-https (:category (ex-data err))))))
 
 (deftest listener-closes-after-capture
@@ -450,6 +451,6 @@
       (net/read! connection 4096)
       (net/close! connection)
       (is (= "C9" (:code (auth/await-code! server 2000))))
-      (let [refused (try (net/dial "127.0.0.1" port) (catch Object e :refused))]
+      (let [refused (err/try* (net/dial "127.0.0.1" port) (catch :all e :refused))]
         (is (= :refused refused)))
       (finally (auth/close-code-listener! server)))))

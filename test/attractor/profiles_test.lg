@@ -1,7 +1,8 @@
 (ns attractor.profiles-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.string :as str]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 (deftest test-tool-registry-is-latest-wins
   (let [registry (profiles/make-tool-registry)
@@ -23,14 +24,14 @@
 (deftest test-tool-registry-requires-object-parameter-schemas
   (doseq [parameters [nil {:properties {}} {:type "array"}]]
     (is (= :invalid-tool-definition
-           (try
+           (err/try*
              (do
                (profiles/register-tool!
                  (profiles/make-tool-registry)
                  {:definition {:name "unsafe" :parameters parameters}
                   :executor (fn [_ _] "unsafe")})
                nil)
-             (catch Object error (:category (ex-data error))))))))
+             (catch :all error (:category (ex-data error))))))))
 
 (deftest test-provider-profiles-have-provider-aligned-editing-tools
   (let [openai (profiles/create-openai-profile "gpt-5-codex")

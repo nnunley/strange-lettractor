@@ -28,7 +28,8 @@
             [attractor.mcp-client :as mcp-client]
             [attractor.mcp :as mcp]
             [attractor.auth :as auth]
-            [attractor.providers :as providers]))
+            [attractor.providers :as providers]
+            [attractor.rt.error :as err]))
 
 (def resource-url "https://agent.robinhood.com/mcp/trading")
 (def service-id "mcp:robinhood-trading")
@@ -51,8 +52,8 @@
   ;; Accepted exposure: the URL carries single-use state/challenge on the
    ;; local process argv (never tokens). Best-effort detached launch.
   (doseq [command [["open" url] ["xdg-open" url]]]
-    (try (core/future (apply os/sh command))
-         (catch Object _ nil)))
+    (err/try* (core/future (apply os/sh command))
+         (catch :all _ nil)))
   nil)
 
 (defn- dry-run-plan [args]
@@ -118,9 +119,9 @@
       (finally (mcp-client/close-session! handle)))))
 
 (defn- keychain-refresh-for-proof [service-id token-host]
-  (try
+  (err/try*
     ((:fetch (auth/osxkeychain-store)) {:host token-host :username service-id})
-    (catch Object _ nil)))
+    (catch :all _ nil)))
 
 (defn- refresh-journey [token-endpoint client-id service-id]
   (let [refresh-token (keychain-refresh-for-proof service-id "api.robinhood.com")]
@@ -142,8 +143,8 @@
 (defn- run-pilot [args]
   (when-not (flag? args "--live")
     (dry-run-plan args))
-  (let [timeout-ms (or (try (parse-long (find-arg-val args "--timeout-ms"))
-                            (catch Object _ nil))
+  (let [timeout-ms (or (err/try* (parse-long (find-arg-val args "--timeout-ms"))
+                            (catch :all _ nil))
                        600000)
         flow (auth/authorize
                http/request resource-url
@@ -159,14 +160,14 @@
                           nil)})
         token (:access-token flow)
         rows [(merge {:journey :handshake}
-                     (try (handshake-journey token (find-arg-val args "--tool")
+                     (err/try* (handshake-journey token (find-arg-val args "--tool")
                                             (find-arg-val args "--args"))
-                          (catch Object error
+                          (catch :all error
                             {:status :fail :category (:category (ex-data error))})))
               (merge {:journey :refresh}
-                     (try (refresh-journey "https://api.robinhood.com/oauth2/token/"
+                     (err/try* (refresh-journey "https://api.robinhood.com/oauth2/token/"
                                            (:client-id flow) service-id)
-                          (catch Object error
+                          (catch :all error
                             {:status :fail :category (:category (ex-data error))})))]]
     (println "Authorization complete; access token lives in process memory only.")
     (let [evidence {:scenario "SCN-MCP-PILOT-TRADING"

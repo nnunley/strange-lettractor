@@ -8,7 +8,8 @@
    protocol failure is reported once through :on-failure and the transport is
    then only good for close!."
   (:require [clojure.string :as str] [clojure.core :as core] [os :as os] [io :as io] [json :as json]
-            [attractor.codex.framing :as framing]))
+            [attractor.codex.framing :as framing]
+            [attractor.rt.error :as err]))
 
 (def ^:private max-stderr-bytes 65536)
 (defn- fail! [kind message & [data]]
@@ -30,12 +31,12 @@
 
 (defn- report-failure! [transport error]
   (when (compare-and-set! (:failed transport) nil error)
-    (try ((:on-failure transport) error) (catch Object _ nil))))
+    (err/try* ((:on-failure transport) error) (catch :all _ nil))))
 
 (defn- reader-loop! [transport]
   (let [{:keys [decoder on-message stdout stderr exit-file]} transport
         reader (io/open stdout :read)]
-    (try
+    (err/try*
       (loop []
         (when-not @(:closing transport)
           (let [exited-before-read (some? (os/stat exit-file))]
@@ -44,8 +45,8 @@
             (if-let [chunk (core/read-bytes reader 4096)]
               (do
                 (doseq [frame (framing/feed! decoder (seq (bytes chunk)))]
-                  (try (on-message (:message frame))
-                       (catch Object e (fail! :callback "on-message callback failed" {:cause (str e)}))))
+                  (err/try* (on-message (:message frame))
+                       (catch :all e (fail! :callback "on-message callback failed" {:cause (str e)}))))
                 (recur))
               (if exited-before-read
                 (do (framing/finish! decoder)
@@ -57,10 +58,10 @@
                       (ex-info "Child process exited while transport open"
                                {:category :codex-transport
                                 :kind :child-exited
-                                :exit_code (try (some-> (read-file-trim exit-file) parse-long)
-                                                (catch Object _ nil))})))
+                                :exit_code (err/try* (some-> (read-file-trim exit-file) parse-long)
+                                                (catch :all _ nil))})))
                 (do (core/sleep 5) (recur)))))))
-      (catch Object e (report-failure! transport e))
+      (catch :all e (report-failure! transport e))
       (finally (io/close! reader)))))
 
 (declare close!)
@@ -82,7 +83,7 @@
                            :on-failure (or (:on-failure options) (fn [_] nil))
                            :decoder decoder :shutdown-ms (or (:shutdown-ms options) 2000)
                            :failed (atom nil) :closing (atom false) :eof (atom false) :closed (atom nil)})]
-      (try
+      (err/try*
         (sh! "/usr/bin/mkfifo" in)
         (let [script (str (str/join " " (map quote-arg command))
                           " < " (quote-arg in) " > " (quote-arg stdout) " 2> " (quote-arg stderr)
@@ -93,8 +94,8 @@
         (swap! resources assoc :stdin (io/open in :write))
         (let [transport @resources]
           (assoc transport :reader (core/future (reader-loop! transport))))
-        (catch Object error
-          (try (close! (assoc @resources :shutdown-ms 0)) (catch Object _ nil))
+        (catch :all error
+          (err/try* (close! (assoc @resources :shutdown-ms 0)) (catch :all _ nil))
           (throw error))))))
 
 (defn pid [transport] (some-> (read-file-trim (:pid-file transport)) parse-long))
@@ -129,8 +130,8 @@
    PIDs are validated numeric to avoid matching unrelated processes."
   [child-pid signal]
   (when (numeric-pid? child-pid)
-    (try (os/sh "/usr/bin/pkill" (str "-" signal) "-P" (str child-pid))
-         (catch Object _ nil)))
+    (err/try* (os/sh "/usr/bin/pkill" (str "-" signal) "-P" (str child-pid))
+         (catch :all _ nil)))
   nil)
 
 (defn close!
@@ -142,7 +143,7 @@
   (or @(:closed transport)
       (do
         (reset! (:closing transport) true)
-        (try (io/close! (:stdin transport)) (catch Object _ nil))
+        (err/try* (io/close! (:stdin transport)) (catch :all _ nil))
         (let [ms (:shutdown-ms transport)
               ;; A failed FIFO acquisition can race the shell's PID record.
               ;; Wait for that publication before signalling the owned child.

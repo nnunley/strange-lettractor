@@ -28,7 +28,8 @@
             [attractor.mcp :as mcp]
             [attractor.skill-eval :as skill-eval]
             [clojure.core :as core]
-            [clojure.edn :as edn]))
+            [clojure.edn :as edn]
+            [attractor.rt.error :as err]))
 
 (defn- find-arg-val [args flag]
   (loop [rem args]
@@ -57,7 +58,7 @@
 
       (= "--params-file" (first rem))
       (let [p (second rem)
-            parsed (try (edn/read-string (io/slurp p)) (catch Object e {::bad (str e)}))]
+            parsed (err/try* (edn/read-string (io/slurp p)) (catch :all e {::bad (str e)}))]
         (cond
           (nil? p) (recur (subvec rem 1) flags file trust
                           (conj errors "--params-file expects a path"))
@@ -150,8 +151,8 @@
               (realized? completion) (recur next-cursor true)
               :else (do (core/sleep 20) (recur next-cursor false))))))
       (finally
-        (try (hub-call! hub :client/detach {:client_id (:client_id client)})
-             (catch Object _ nil))))))
+        (err/try* (hub-call! hub :client/detach {:client_id (:client_id client)})
+             (catch :all _ nil))))))
 
 (declare make-codergen-backend-from-args make-fan-in-ranker-from-args console-session-options)
 
@@ -174,10 +175,10 @@
     (let [path (find-arg-val args "--repair-config")]
       (when (or (str/blank? path) (str/starts-with? path "--"))
         (throw (ex-info "--repair-config requires an EDN configuration path" {:category :configuration_error})))
-      (try
+      (err/try*
         (let [config (edn/read-string (io/slurp path))]
           (when-not (map? config) (throw (ex-info "Expected EDN map" {}))) config)
-        (catch Object e (throw (ex-info (str "Cannot read repair configuration: " (ex-message e))
+        (catch :all e (throw (ex-info (str "Cannot read repair configuration: " (ex-message e))
                                        {:category :configuration_error :path path})))))))
 
 (defn- workflow-hub
@@ -224,9 +225,9 @@
             ;; The hub owns the deadline. A local timeout isn't a textual
             ;; answer, and the question may expire while stdin is being read.
             (when-not (= :timeout value)
-              (try
+              (err/try*
                 (hub-call! hub :question/answer {:question_id (:question_id envelope) :answer answer})
-                (catch Object e
+                (catch :all e
                   (when-not (= :unknown-question (:category (ex-data e)))
                     (throw e))))))
           :inform (println (str "[" (:stage event) "] " (:message event)))
@@ -236,7 +237,7 @@
   "agent <name> --prompt-file <file> [options]"
   [args]
   (let [exit-code
-        (try
+        (err/try*
           (let [[agent-name & options] args]
             (when (or (str/blank? agent-name) (str/starts-with? (str agent-name) "--"))
               (throw (ex-info (str "usage: agent <" (str/join "|" (registry/agent-names)) "> --prompt-file <file>")
@@ -264,7 +265,7 @@
                     (when-let [error (:error result)]
                       (throw (ex-info (:message error) (dissoc error :message))))
                     0)))))
-          (catch Object error
+          (catch :all error
             (prn {:source :agent :type :error
                   :error (merge (select-keys (ex-data error) [:stderr :exit_code])
                                 {:category (or (:category (ex-data error)) :agent-error)
@@ -345,7 +346,7 @@
   (let [connect? (boolean (some #{"--connect"} args))
         port-text (find-arg-val args "--connect")
         port (when (and connect? (string? port-text) (re-matches #"[0-9]+" port-text))
-               (try (parse-long port-text) (catch Object _ nil)))
+               (err/try* (parse-long port-text) (catch :all _ nil)))
         _ (when (and connect? (not (and (integer? port) (<= 1 port 65535))))
             (throw (ex-info "--connect requires a loopback nREPL port between 1 and 65535"
                             {:category :configuration_error})))
@@ -366,21 +367,21 @@
                                                      (let [[name expansion] (str/split (str value) #"=" 2)]
                                                        (when (and (seq name) (seq expansion)) [name expansion]))))
                                (partition 2 1 args)))
-        console (try
+        console (err/try*
                   (session/open! hub (merge {:agent_defaults agent-defaults
                                     :run_defaults {:auto_approve (boolean (some #{"--auto-approve"} args))}
                                     :aliases aliases}
                                     (when connection (nrepl-client/console-options connection))))
-                  (catch Object e
+                  (catch :all e
                     (when connection (nrepl-client/close! connection))
                     (when hub (deref (hub/request! hub {:id "console-startup-stop" :op :hub/stop}) 10000 nil))
                     (throw e)))
-        outcome (try
+        outcome (err/try*
                   (if (some #{"--tui"} args)
                     (tui/run! console {})
                     (line/run! console {}))
                   :ok
-                  (catch Object e
+                  (catch :all e
                     (println (str "console failed: " (ex-message e)))
                     :failed)
                   (finally
@@ -400,7 +401,7 @@
         raw (if stop? (find-arg-val args "--stop")
                 (if (some #{"--port"} args) (find-arg-val args "--port") "2137"))
         port (when (and (string? raw) (re-matches #"[0-9]+" raw))
-               (try (parse-long raw) (catch Object _ nil)))
+               (err/try* (parse-long raw) (catch :all _ nil)))
         port-file (find-arg-val args "--port-file")]
     (when-not (and (integer? port) (<= (if stop? 1 0) port 65535)
                   (not (and stop? (some #{"--port" "--port-file"} args)))
@@ -499,7 +500,7 @@
         (do
           (println (str "Error: File '" dot-file "' does not exist."))
           (os/exit 1))
-        (try
+        (err/try*
           (let [dot-content (io/slurp dot-file)
                 prepared (pipeline/prepare dot-content
                            {:source-path dot-file
@@ -520,7 +521,7 @@
                 (if (seq errors)
                   (os/exit 1)
                   (os/exit 0)))))
-          (catch Object e
+          (catch :all e
             (println (str "Error parsing or validating pipeline: " e))
             (os/exit 1)))))))
 
@@ -730,12 +731,12 @@
     (os/exit 0)))
 
 (defn- cli-skills-project-root []
-  (let [top (try
+  (let [top (err/try*
               (let [result (os/sh "/bin/bash" "-c" "git rev-parse --show-toplevel")]
                 (when (= 0 (:exit result))
                   (let [trimmed (str/trim (or (:out result) ""))]
                     (when-not (str/blank? trimmed) trimmed))))
-              (catch Object _ nil))]
+              (catch :all _ nil))]
     (skills/project-skills-root top (os/cwd))))
 
 (defn- cli-skills-access []
@@ -774,13 +775,13 @@
           (os/exit 1)))
     (let [roots {:project-root (cli-skills-project-root)
                  :user-root (skills/user-skills-root)}
-          entry (try
+          entry (err/try*
                   (skills/propose-approval
                     (assoc roots
                            :read-text (:read-text access)
                            :file-exists (:file-exists access))
                     id winner)
-                  (catch Object error
+                  (catch :all error
                     (println (str "Cannot approve: " (ex-message error)))
                     (os/exit 1)))
           approvals (skills/read-approvals
@@ -792,17 +793,17 @@
       (os/exit 0))))
 
 (defn- read-eval-report! [path]
-  (let [text (try (io/slurp path) (catch Object _ nil))]
+  (let [text (err/try* (io/slurp path) (catch :all _ nil))]
     (when (nil? text)
       (println (str "Cannot read report file: " path))
       (os/exit 1))
-    (let [report (try (edn/read-string text)
-                      (catch Object _
+    (let [report (err/try* (edn/read-string text)
+                      (catch :all _
                         (println (str "Report is not EDN: " path))
                         (os/exit 1)))]
-      (try
+      (err/try*
         (skill-eval/validate-report! report)
-        (catch Object error
+        (catch :all error
           (println (str "Invalid report: " (ex-message error)))
           (os/exit 1))))))
 
@@ -815,7 +816,7 @@
     (os/exit 0)))
 
 (defn- promote-record-or-exit [report skill-id revision approver statement]
-  (try
+  (err/try*
     (skill-eval/record-promotion
       {:skill-id skill-id
        :revision (or revision (get-in report [:candidate :revision]))
@@ -823,16 +824,16 @@
        :approver approver
        :statement statement
        :timestamp (str (System/currentTimeMillis))})
-    (catch Object error
+    (catch :all error
       (do (println (str "Promotion refused: " (ex-message error)))
           (os/exit 1)))))
 
 (defn- write-promotion-or-exit [record out-path skill-id]
-  (try
+  (err/try*
     (do (io/spit out-path (pr-str record))
         (println (str "Recorded promotion for " skill-id " in " out-path))
         (os/exit 0))
-    (catch Object _
+    (catch :all _
       (do (println (str "Cannot write promotion file: " out-path))
           (os/exit 1)))))
 
@@ -901,12 +902,12 @@
 
 (defn- cli-mcp-roots []
   (let [access (skills/local-file-access)
-        top (try
+        top (err/try*
               (let [result (os/sh "/bin/bash" "-c" "git rev-parse --show-toplevel")]
                 (when (= 0 (:exit result))
                   (let [trimmed (str/trim (or (:out result) ""))]
                     (when-not (str/blank? trimmed) trimmed))))
-              (catch Object _ nil))]
+              (catch :all _ nil))]
     {:project-root (mcp/project-mcp-root top (os/cwd))
      :user-root (mcp/user-mcp-root)
      :read-text (:read-text access)
@@ -918,8 +919,8 @@
     (when (str/blank? (or id ""))
       (do (println "Usage: attractor mcp register <id>")
           (os/exit 1)))
-    (let [found (try (mcp/find-manifest roots id)
-                     (catch Object _
+    (let [found (err/try* (mcp/find-manifest roots id)
+                     (catch :all _
                        (println (str "MCP manifest invalid for server: " id))
                        (os/exit 1)))]
       (when (nil? found)
@@ -932,12 +933,12 @@
         (when (str/blank? (str (:registration-endpoint manifest)))
           (do (println (str "No registration endpoint declared for server: " id))
               (os/exit 1)))
-        (let [result (try
+        (let [result (err/try*
                        (mcp/perform-registration
                          (or transport http/request)
                          (:registration-endpoint manifest)
                          (or (:registration manifest) {}))
-                       (catch Object error
+                       (catch :all error
                          (println (str "Registration failed: " (ex-message error)))
                          (os/exit 1)))]
           (println (str "Client ID for " id ": " (:client-id result)))
@@ -957,8 +958,8 @@
       (if (= "authorize" sub)
         (let [id (second args)
               found (when-not (str/blank? (or id ""))
-                      (try (mcp/find-manifest roots id)
-                           (catch Object _ :invalid)))]
+                      (err/try* (mcp/find-manifest roots id)
+                           (catch :all _ :invalid)))]
           (if (map? found)
             (if (= :divergent (:cross-root found))
               (do (println (str "MCP manifest for " id " differs across project and user roots; record an approval before use."))
@@ -978,8 +979,8 @@
   "providers: show the effective provider registry with each value's source."
   [_]
   (println "Providers (built-ins, then ~/.config/attractor/attractor.edn, then ./attractor.edn or ATTRACTOR_CONFIG):")
-  (doseq [row (try (providers/effective)
-                   (catch Object error
+  (doseq [row (err/try* (providers/effective)
+                   (catch :all error
                      (if (= :configuration (:category (ex-data error)))
                        (do (println (str "Error: " (ex-message error))) (os/exit 1))
                        (throw error))))]
@@ -1011,7 +1012,7 @@
              (providers/effective))))
 
 (defn- list-models! [provider base-url api-key]
-  (try
+  (err/try*
     (println (str "Querying models from " provider " (" (llm/resolve-base-url provider base-url) ")..."))
     (let [models (llm/fetch-models provider {:base_url base-url :api_key api-key})]
       (if (seq models)
@@ -1021,7 +1022,7 @@
             (println (str "  • " provider "/" m))))
         (println "No models found or request failed. Check your API key and base URL."))
       0)
-    (catch Object error
+    (catch :all error
       (if (= :configuration (:category (ex-data error)))
         (do (println (str "Error: " (ex-message error))) 1)
         (throw error)))))

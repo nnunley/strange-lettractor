@@ -1,13 +1,14 @@
 (ns attractor.nrepl-server
   (:require [net :as net] [bencode :as bencode] [attractor.nrepl-hub :as protocol]
-            [attractor.ids :as ids]))
+            [attractor.ids :as ids]
+            [attractor.rt.error :as err]))
 
 (defn- locked [lock f]
   (loop [] (when-not (compare-and-set! lock false true) (sleep 1) (recur)))
   (try (f) (finally (reset! lock false))))
 
 (defn- serve-connection! [server id connection done]
-  (try
+  (err/try*
     (loop []
       (when-let [message (bencode/read! connection)]
         (let [stop? (and (:allow_stop server) (= "attractor/stop" (get message "op")) (string? (get message "id")))
@@ -20,7 +21,7 @@
           ;; Host cleanup may close this socket; acknowledge before waking it.
           (when stop? (deliver (:stop_requested server) true)))
         (recur)))
-    (catch Object _ nil) ;; A failed socket terminates this connection only.
+    (catch :all _ nil) ;; A failed socket terminates this connection only.
     (finally
       (net/close! connection)
       (locked (:lock server)
@@ -29,7 +30,7 @@
           (swap! (:state server) update :connections dissoc id))))))
 
 (defn- accept-clients! [server]
-  (try
+  (err/try*
     (loop []
       (when-let [connection (net/accept (:listener server))]
         (locked (:lock server)
@@ -39,15 +40,15 @@
                 (net/close! connection)
                 (let [id (ids/prefixed "connection") done (promise)]
                   (swap! (:state server) assoc-in [:connections id] {:connection connection :done done})
-                  (try
+                  (err/try*
                     (future (serve-connection! server id connection done))
-                    (catch Object e
+                    (catch :all e
                       (net/close! connection)
                       (deliver done true)
                       (swap! (:state server) update :connections dissoc id)
                       (throw e))))))))
         (recur)))
-    (catch Object e
+    (catch :all e
       (when-not (:closed @(:state server))
         (swap! (:state server) assoc :accept_error (ex-message e))))
     (finally (deliver (:accept_done server) true))))
@@ -64,10 +65,10 @@
                   :max_clients max-clients :lock (atom false)
                   :allow_stop (true? (:allow_stop opts)) :stop_requested (promise)
                   :state (atom {:closed false :connections {}}) :accept_done (promise)}]
-      (try
+      (err/try*
         (future (accept-clients! server))
         server
-        (catch Object e (net/close! listener) (throw e))))))
+        (catch :all e (net/close! listener) (throw e))))))
 
 (defn close! [server]
   (let [connections (locked (:lock server)

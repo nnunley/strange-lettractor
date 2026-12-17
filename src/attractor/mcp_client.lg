@@ -21,7 +21,8 @@
             [clojure.core :as core]
             [clojure.string :as str]
             [http :as http]
-            [json :as json]))
+            [json :as json]
+            [attractor.rt.error :as err]))
 
 (def default-timeout-ms 10000)
 (def modern-protocol-version "2026-07-28")
@@ -50,25 +51,25 @@
                                      :shutdown-ms shutdown-ms})]
     {:send (fn [message] (codex.transport/send! link message))
      :close (fn [] (codex.transport/close! link))
-     :pid (fn [] (try (codex.transport/pid link) (catch Object _ nil)))}))
+     :pid (fn [] (err/try* (codex.transport/pid link) (catch :all _ nil)))}))
 
 (defn- fail-stdio-pending! [handle reason]
   (let [state @handle
         waiting (vals @(:pending state))]
     (reset! (:pending state) {})
     (doseq [box (map :deliver waiting)]
-      (try (deliver box {:transport-failed true :reason reason})
-           (catch Object _ nil)))))
+      (err/try* (deliver box {:transport-failed true :reason reason})
+           (catch :all _ nil)))))
 
 (defn- dispatch-stdio-message! [handle message]
   (swap! (:stats @handle) update :received inc)
   (cond (and (map? message) (contains? message "id") (contains? message "method"))
         (do (swap! (:stats @handle) update :server-requests-rejected inc)
-            (try ((:send (:link @handle))
+            (err/try* ((:send (:link @handle))
                   {"jsonrpc" "2.0" "id" (get message "id")
                                      "error" {"code" -32601
                                               "message" "server-to-client requests are not supported"}})
-                 (catch Object _ nil)))
+                 (catch :all _ nil)))
 
         (and (map? message) (contains? message "id"))
         (let [key (str (get message "id"))
@@ -85,11 +86,11 @@
         (swap! (:stats @handle) update :malformed inc)))
 
 (defn- send-cancelled! [handle request-id]
-  (try
+  (err/try*
     ((:send (:link @handle))
      {"jsonrpc" "2.0" "method" "notifications/cancelled"
                         "params" {"requestId" request-id}})
-    (catch Object _ nil))
+    (catch :all _ nil))
   nil)
 
 (defn- await-stdio-response! [handle request-id box]
@@ -124,11 +125,11 @@
         box (core/promise)
         _ (swap! (:pending state) assoc (str request-id) {:deliver box})
         _ (swap! (:stats state) update :sent inc)]
-    (try
+    (err/try*
       ((:send (:link state))
        {"jsonrpc" "2.0" "id" request-id
                           "method" method "params" (or params {})})
-      (catch Object error
+      (catch :all error
         (swap! (:pending state) dissoc (str request-id))
         (fail! :mcp-unavailable {:reason :stdio-send-failed})))
     (let [response (await-stdio-response! handle request-id box)]
@@ -155,13 +156,13 @@
                       :stats (atom {:sent 0 :received 0 :server-requests-rejected 0
                                     :notifications 0 :malformed 0 :stale 0})
                       :next-id (atom 0)})
-        link (try
+        link (err/try*
                (opener {:command command
                         :max-frame-bytes (or max-frame-bytes 1048576)
                         :shutdown-ms (or shutdown-ms 2000)
                         :on-message (fn [message] (dispatch-stdio-message! handle message))
                         :on-failure (fn [error] (fail-stdio-pending! handle error))})
-               (catch Object error
+               (catch :all error
                  (fail! :mcp-unavailable {:reason :spawn-failed})))]
     (swap! handle assoc :link link)
     handle))
@@ -173,7 +174,7 @@
   [handle & [wait-ms]]
   (let [state (when (some? handle) @handle)]
     (when (= :stdio (:mode state))
-      (let [read-pid (fn [] (try ((:pid (:link state))) (catch Object _ nil)))
+      (let [read-pid (fn [] (err/try* ((:pid (:link state))) (catch :all _ nil)))
             deadline (+ (System/currentTimeMillis) (or wait-ms 0))]
         (loop [pid (read-pid)]
           (if (or (some? pid) (>= (System/currentTimeMillis) deadline))
@@ -194,8 +195,8 @@
     (not notify?) (assoc :id id)))
 
 (defn- parse-rpc-text [text]
-  (let [message (try (json/read-json (str text))
-                     (catch Object _
+  (let [message (err/try* (json/read-json (str text))
+                     (catch :all _
                        (fail! :mcp-protocol-error {:reason :malformed-json})))]
     (when-not (map? message)
       (fail! :mcp-protocol-error {:reason :rpc-not-an-object}))
@@ -255,7 +256,7 @@
           (fail! :mcp-auth-failed {:url (:endpoint state)})
 
           (= 400 status)
-          (let [parsed (try (json/read-json (str body)) (catch Object _ nil))]
+          (let [parsed (err/try* (json/read-json (str body)) (catch :all _ nil))]
             (if (and (map? parsed) (map? (get parsed "error")))
               (fail! :mcp-request-error {:code (get-in parsed ["error" "code"])
                                         :message (get-in parsed ["error" "message"])})
@@ -342,9 +343,9 @@
   [handle method params]
   (if (= :stdio (:mode @handle))
     (assoc (stdio-request! handle method params) :mode :stdio)
-    (try
+    (err/try*
       (assoc (post-request handle method params) :mode (:mode @handle))
-    (catch Object error
+    (catch :all error
       (when-not (= :mcp-legacy-fallback-required (:category (ex-data error)))
         (throw error))
       (when (= :legacy (:mode @handle))
@@ -363,11 +364,11 @@
   (let [state (when (some? handle) @handle)]
     (cond (= :stdio (:mode state))
           (do (fail-stdio-pending! handle :closing)
-              (try ((:close (:link state)))
-                   (catch Object _ {:closed? false})))
+              (err/try* ((:close (:link state)))
+                   (catch :all _ {:closed? false})))
 
           (and (= :legacy (:mode state)) (not (str/blank? (str (:session-id state)))))
-          (try
+          (err/try*
             (let [transport (or (:transport state) http/request)]
               ;; Cleanup gets its own budget; an already-aborted request must
               ;; not skip the DELETE or make teardown unbounded.
@@ -376,7 +377,7 @@
                              :headers (assoc (:headers state) "mcp-session-id" (:session-id state))
                              :body ""})
                 {:timeout_ms (min 60000 (or (:timeout-ms state) default-timeout-ms))}))
-            (catch Object _ nil))))
+            (catch :all _ nil))))
 )
 
 ;; ---------------------------------------------------------------------------

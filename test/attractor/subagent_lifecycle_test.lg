@@ -1,7 +1,8 @@
 (ns attractor.subagent-lifecycle-test
   (:require [clojure.test :refer [deftest is]] [clojure.core :as core]
             [attractor.agent :as agent] [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; SCN-CAL-SUBAGENTS: public lifecycle APIs with bounded provider/event gates.
 (defn- parent [complete & [options]]
@@ -12,7 +13,7 @@
             :project_docs [] :complete_fn complete} options)))
 (defn- response [text] {:message {:role :assistant :content text} :tool_calls []})
 (defn- wait-task [p id] (core/future (agent/wait-subagent! p id)))
-(defn- error-of [f] (try (f) nil (catch Object e (:category (ex-data e)))))
+(defn- error-of [f] (err/try* (f) nil (catch :all e (:category (ex-data e)))))
 (defn- join-children [p]
   (doseq [[_ handle] (:subagents @p)]
     (when (:future handle) (deref (:future handle) 4000 nil))))
@@ -202,8 +203,8 @@
                           (original-cas a old new)))]
           (let [sender (core/future
                          (binding [*admission-actor* :send]
-                           (try (agent/send-subagent-input! p id "new")
-                                (catch Object e {:error (:category (ex-data e))}))))]
+                           (err/try* (agent/send-subagent-input! p id "new")
+                                (catch :all e {:error (:category (ex-data e))}))))]
             (try
               (is (= true (deref send-at-lock 3000 false)))
               (let [closer (core/future (binding [*admission-actor* :close] (agent/close-subagent! p id)))]

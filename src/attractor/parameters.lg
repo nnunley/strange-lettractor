@@ -1,6 +1,7 @@
 (ns attractor.parameters
   (:require [clojure.string :as str]
-            [clojure.edn :as edn]))
+            [clojure.edn :as edn]
+            [attractor.rt.error :as err]))
 
 (def ^:private name-pattern #"[a-z][a-z0-9_]*")
 
@@ -57,7 +58,7 @@
          :errors [(str "'params' is a comma-separated name list; this runtime "
                        "expects a vector of declarations, e.g. "
                        "[{:name :task_file :type :string}]")]}
-        (let [parsed (try (edn/read-string text) (catch Object e {::bad (str e)}))]
+        (let [parsed (err/try* (edn/read-string text) (catch :all e {::bad (str e)}))]
           (cond
             (and (map? parsed) (contains? parsed ::bad))
             {:declarations [] :errors [(str "'params' is not readable EDN: " (::bad parsed))]}

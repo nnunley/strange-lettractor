@@ -3,7 +3,8 @@
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str] [io :as io] [os :as os] [json :as json]
             [attractor.agent :as agent] [attractor.execution :as execution]
-            [attractor.profiles :as profiles] [attractor.llm :as llm]))
+            [attractor.profiles :as profiles] [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- fail! [message data] (throw (ex-info message data)))
 (defn- quote-sh [s] (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
@@ -15,7 +16,7 @@
     (loop []
       (when-not @done
         (if (or (cancelled?) (>= (System/currentTimeMillis) deadline))
-          (try (stop!) (catch Object _ nil))
+          (err/try* (stop!) (catch :all _ nil))
           (do (clojure.core/sleep 50) (recur)))))))
 (defn- command! [env command deadline cancelled?]
   (check! deadline cancelled?)
@@ -133,7 +134,7 @@
         done (atom false)
         monitor (watchdog deadline cancelled?
                   #(do (when @env-holder ((:cleanup @env-holder))) ((:cleanup original))) done)]
-    (try
+    (err/try*
       (when-not (and (= "framework" (:classification diagnosis)) (string? id) (re-matches #"[A-Za-z0-9][A-Za-z0-9_-]{0,79}" id)
                     (string? base) (re-matches #"[a-f0-9]{40,64}" base)
                     (string? root) (str/starts-with? root "/")
@@ -192,13 +193,13 @@
             (git! env ["-c" "core.hooksPath=/dev/null" "-c" "commit.gpgsign=false" "commit" "-m" (str "fix: repair framework incident " id)] deadline cancelled?)
             (assoc record :status :ready :commit (head! env deadline cancelled?)
                           :verification verification :review review))))
-      (catch Object e (assoc record :status :failed :error (ex-message e) :error_data (ex-data e)))
+      (catch :all e (assoc record :status :failed :error (ex-message e) :error_data (ex-data e)))
       (finally (reset! done true) @monitor (when @env-holder ((:cleanup @env-holder))) ((:cleanup original))))))
 
 (defn activate! [config record cancelled?]
   (let [deadline (+ (System/currentTimeMillis) (or (:timeout_ms config) 600000))
         original (execution/make-local-environment {:working_dir (:repository config)})]
-    (try
+    (err/try*
       (when-not (= :ready (:status record)) (fail! "Repair is not ready" {:category :not-ready}))
       (same-head! original (:base_revision record) deadline cancelled?)
       (clean! original deadline cancelled?)
@@ -211,5 +212,5 @@
         (if (= 0 (:exit_code build))
           (assoc record :status :activated :restart_required true :activation_build build)
           (assoc record :status :activation-build-failed :restart_required false :activation_build build)))
-      (catch Object e (assoc record :status :activation-failed :error (ex-message e) :error_data (ex-data e)))
+      (catch :all e (assoc record :status :activation-failed :error (ex-message e) :error_data (ex-data e)))
       (finally ((:cleanup original))))))

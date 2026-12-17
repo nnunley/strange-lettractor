@@ -1,12 +1,12 @@
 (ns attractor.codex-framing-test
-  (:require [clojure.test :refer [deftest is]]))
+  (:require [clojure.test :refer [deftest is]] [attractor.rt.error :as err]))
 
 (defn failure-kind [f]
-  (try (f) nil (catch Object e (:kind (ex-data e)))))
+  (err/try* (f) nil (catch :all e (:kind (ex-data e)))))
 
 (deftest bounded-incremental-jsonl
-  (let [load-error (try (require 'attractor.codex.framing) nil
-                        (catch Object e (str e)))]
+  (let [load-error (err/try* (require 'attractor.codex.framing) nil
+                        (catch :all e (str e)))]
     (is (nil? load-error) (str "Framing implementation must load: " load-error))
     (when (nil? load-error)
       (let [make-decoder (ns-resolve 'attractor.codex.framing 'make-decoder)

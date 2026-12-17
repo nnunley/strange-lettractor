@@ -1,6 +1,7 @@
 (ns attractor.development-plan-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.development-plan :as plan]))
+            [attractor.development-plan :as plan]
+            [attractor.rt.error :as err]))
 
 (def root-task
   {:objective "Implement both behaviors"
@@ -14,7 +15,7 @@
   {:objective objective :requirement_ids ids :context context :acceptance ["Check behavior"]})
 
 (defn- error-reason [f]
-  (try (f) nil (catch Object error (:reason (ex-data error)))))
+  (err/try* (f) nil (catch :all error (:reason (ex-data error)))))
 
 (deftest admitted-leaf-uses-measured-packet-and-explicit-reserve
   (let [seen (atom []) result (plan/decompose root-task

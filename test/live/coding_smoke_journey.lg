@@ -5,7 +5,8 @@
             [os :as os] [io :as io]
             [attractor.agent :as agent] [attractor.execution :as execution]
             [attractor.llm :as llm] [attractor.providers :as providers] [attractor.ids :as ids]
-            [live.parity-matrix-checks :as parity]))
+            [live.parity-matrix-checks :as parity]
+            [attractor.rt.error :as err]))
 
 (def steering-text "Actually, just create a single /health endpoint for now. Write app.py with `from flask import Flask`, `app = Flask(__name__)`, and exactly one @app.route('/health') function returning a literal dict or string. No factories, blueprints, dynamic registration, or other routes.")
 (def steps
@@ -20,7 +21,7 @@
 (defn- args [call key] (or (get (:arguments call) key) (get (:arguments call) (name key))))
 (defn- calls [history] (vec (mapcat :tool_calls (filter #(= :assistant (:type %)) history))))
 (defn- results [history] (vec (mapcat :results (filter #(= :tool_results (:type %)) history))))
-(defn- parse-result [result] (try (edn/read-string (str (:content result))) (catch Object _ nil)))
+(defn- parse-result [result] (err/try* (edn/read-string (str (:content result))) (catch :all _ nil)))
 (defn- result-for [history call] (some #(when (= (:id call) (:tool_call_id %)) %) (results history)))
 (defn- target? [dir path expected]
   (if dir (= (parity/file-target dir path) (parity/file-target dir expected)) (= path expected)))
@@ -97,8 +98,8 @@
 
 (defn- static-health-app? [source]
   (and (string? source) (<= (count source) 100000)
-       (try (= 0 (:exit (os/sh "python3" "-c" flask-ast-check source)))
-            (catch Object _ false))))
+       (err/try* (= 0 (:exit (os/sh "python3" "-c" flask-ast-check source)))
+            (catch :all _ false))))
 
 (defn verify-child-tests!
   "Execute unittest baseline and two valid output mutations; restore hello.py.
@@ -109,7 +110,7 @@
     {:baseline_passed false}
     (let [original ((:read_text environment) "hello.py")
           run (fn [] ((:exec_command environment) "python3 -m unittest -v test_hello.py" 10000 nil nil))]
-      (try
+      (err/try*
         (let [baseline (run) report (str (:stdout baseline) (:stderr baseline))
               count-match (re-find #"Ran ([1-9][0-9]*) tests?" report)
               baseline? (and (= 0 (:exit_code baseline)) (some? count-match))]
@@ -122,7 +123,7 @@
                   {:baseline_passed true :test_count (parse-long (second count-match))
                    :hello_mutant_rejected (and (= 1 (:exit_code no-hello)) (str/includes? (str (:stderr no-hello)) "FAILED"))
                    :goodbye_mutant_rejected (and (= 1 (:exit_code no-goodbye)) (str/includes? (str (:stderr no-goodbye)) "FAILED"))})))))
-        (catch Object _ {:baseline_passed false})
+        (catch :all _ {:baseline_passed false})
         (finally ((:write_file environment) "hello.py" original))))))
 
 (def python-invocation-check
@@ -141,8 +142,8 @@
 
 (defn- invokes-hello? [command directory]
   (and (string? command) (<= (count command) 10000)
-       (try (= 0 (:exit (os/sh "python3" "-c" python-invocation-check command (or directory (os/cwd)))))
-            (catch Object _ false))))
+       (err/try* (= 0 (:exit (os/sh "python3" "-c" python-invocation-check command (or directory (os/cwd)))))
+            (catch :all _ false))))
 
 (defn check-step
   "Return bounded proof details. A positive result requires correlated actual
@@ -264,7 +265,7 @@
                  (update client-base :middleware conj
                          (fn [request next] (swap! requests conj request) (next request))))
         evidence (atom []) _ (io/mkdir root)]
-    (try
+    (err/try*
       (reset! holder
         (agent/make-session
           (cond-> {:model spec :provider_profile (parity/profile-for (providers/protocol-of provider) provider model)
@@ -288,8 +289,8 @@
               started (System/currentTimeMillis)
               outcome (if (= :closed (:state @@holder)) {:error :session-closed}
                         (let [task (core/future
-                                     (try (agent/process-input! @holder prompt) {:finished true}
-                                          (catch Object e {:error (or (:category (ex-data e)) :session-error)})))
+                                     (err/try* (agent/process-input! @holder prompt) {:finished true}
+                                          (catch :all e {:error (or (:category (ex-data e)) :session-error)})))
                               value (deref task (or (:step_timeout_ms options) 120000) ::timeout)]
                           (if (= ::timeout value)
                             (do (agent/abort-session! @holder) (deref task 1000 nil) {:error :step-timeout}) value)))
@@ -310,12 +311,12 @@
                                                       (filter #(= "shell" (:name %)) (calls (:history context))))
                                 :files_present (into {} (map (fn [[name content]] [name (some? content)]) (:files context)))
                                 :duration_ms (- (System/currentTimeMillis) started)})))
-      (catch Object error
+      (catch :all error
         (swap! evidence conj {:step :runner :status :fail :error (or (:category (ex-data error)) :runner-error)}))
       (finally
         (when @holder
-          (try (agent/close-session! @holder)
-               (catch Object error (reset! close-error (or (:category (ex-data error)) :cleanup-error)))))))
+          (err/try* (agent/close-session! @holder)
+               (catch :all error (reset! close-error (or (:category (ex-data error)) :cleanup-error)))))))
     (let [result {:status (if (and (= 7 (count @evidence)) (every? #(= :pass (:status %)) @evidence)
                                   (nil? @close-error)) :pass :fail)
                   :model spec :session_id (when @holder (:id @@holder))

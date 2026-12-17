@@ -7,7 +7,8 @@
             [clojure.string :as str]
             [attractor.pipeline :as pipeline]
             [attractor.context :as context]
-            [attractor.handlers :as handlers]))
+            [attractor.handlers :as handlers]
+            [attractor.rt.error :as err]))
 
 (defn await-predicate [pred]
   (loop [remaining 1000]
@@ -70,12 +71,12 @@
                 (swap! fanins conj @cleaned)
                 (handlers/handle-fan-in node parent graph logs)))
           task (core/future
-                 (try
+                 (err/try*
                    (pipeline/run public-dot
                      {:logs-root root :context ctx :registry registry
                       :cancelled? #(deref cancelled)
                       :on-event #(swap! events conj %)})
-                   (catch Object e {:caught e})))]
+                   (catch :all e {:caught e})))]
       (try
         (is (= true (deref cleanup 3000 :timeout)))
         (when external? (reset! cancelled true))
@@ -492,7 +493,7 @@
                                    (if (and (= boundary :launch) (= 2 (swap! launches inc)))
                                      (do (deref entered 3000 :timeout) (throw original))
                                      (original-launch thunk)))]
-                   (try
+                   (err/try*
                      (run-handler
                        (fn [id _ _ _ _]
                          (swap! calls conj id)
@@ -503,7 +504,7 @@
                            "throws" (do (deref entered 3000 :timeout) (throw original))
                            {:status :success}))
                        {:max_parallel 2} ["held" "throws" "queued"] (fn [] false))
-                     (catch Object e {:caught e}))))]
+                     (catch :all e {:caught e}))))]
       (try
         (is (= true (deref cleanup 1000 :timeout)))
         (is (= ::pending (deref task 20 ::pending)))

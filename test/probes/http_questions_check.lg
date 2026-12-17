@@ -2,7 +2,8 @@
   (:require [attractor.execution :as execution] [attractor.ids :as ids]
             [attractor.nrepl-client :as nrepl]
             [http :as http] [json :as json] [io :as io] [os :as os]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [attractor.rt.error :as err]))
 
 (defn ensure! [ok message]
   (when-not ok (throw (ex-info message {}))))
@@ -42,7 +43,7 @@
                          (str (quote-shell binary) " serve --mock --nrepl-port " nrepl-port " --port 127.0.0.1:" port)
                          30000 nil {"PATH" "/usr/bin:/bin:/usr/sbin:/sbin"}))]
     (try
-      (let [initial (await-value #(try (request base "/pipelines") (catch Object _ nil)) some? worker)]
+      (let [initial (await-value #(err/try* (request base "/pipelines") (catch :all _ nil)) some? worker)]
         (ensure! (empty? initial) (str "Unexpected initial pipelines response: " (pr-str initial))))
       (reset! connection (nrepl/connect! {:host "127.0.0.1" :port nrepl-port}))
       (let [dot "digraph Web { start [shape=Mdiamond]; gate [shape=hexagon, label=Approve, human.timeout_seconds=\"3\"]; exit [shape=Msquare]; start -> gate; gate -> exit [label=\"[Y] Proceed\"]; }"

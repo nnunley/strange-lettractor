@@ -4,7 +4,8 @@
             [io :as io]
             [os :as os]
             [attractor.execution :as execution]
-            [attractor.patch :as patch]))
+            [attractor.patch :as patch]
+            [attractor.rt.error :as err]))
 
 (deftest test-apply-patch-add-update-move-and-delete
   (let [root (str (os/temp-dir) "/lettractor-patch-test-" (random-uuid))
@@ -72,15 +73,15 @@
         environment (execution/make-local-environment {:working_dir root})
         _ (io/mkdir root)]
     (is (true?
-          (try
+          (err/try*
             (do ((:apply_patch environment) "*** Add File: nope\n+x\n") false)
-            (catch Object _ true))))
+            (catch :all _ true))))
     (is (true?
-          (try
+          (err/try*
             (do ((:apply_patch environment)
                  "*** Begin Patch\n*** Add File: ../escape.txt\n+x\n*** End Patch\n")
                 false)
-            (catch Object _ true))))))
+            (catch :all _ true))))))
 
 (defn- memory-files [state]
   {:file_exists (fn [path] (contains? @state path))
@@ -100,14 +101,14 @@
             "value = 1\nmiddle\nvalue = 2\n"]
            ["value = 1\ntrailer\n" "" true nil]]]
     (let [state (atom {"sample.txt" content})
-          result (try
+          result (err/try*
                    (patch/apply-patch-with-files
                      (memory-files state)
                      (str "*** Begin Patch\n*** Update File: sample.txt\n@@ " hint
                           "\n-value = 1\n+value = 2\n"
                           (when eof? "*** End of File\n") "*** End Patch\n"))
                    :applied
-                   (catch Object e (:category (ex-data e))))]
+                   (catch :all e (:category (ex-data e))))]
       (is (= (if expected :applied :invalid-patch) result))
       (is (= (or expected content) (get @state "sample.txt"))))))
 
@@ -120,14 +121,14 @@
            ["missing" false nil]]]
     (let [original "before\nanchor\nafter\n"
           state (atom {"sample.txt" original})
-          result (try
+          result (err/try*
                    (patch/apply-patch-with-files
                      (memory-files state)
                      (str "*** Begin Patch\n*** Update File: sample.txt\n@@ " hint
                           "\n+added\n" (when eof? "*** End of File\n")
                           "*** End Patch\n"))
                    :applied
-                   (catch Object e (:category (ex-data e))))]
+                   (catch :all e (:category (ex-data e))))]
       (is (= (if expected :applied :invalid-patch) result))
       (is (= (or expected original) (get @state "sample.txt"))))))
 

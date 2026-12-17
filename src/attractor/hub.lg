@@ -5,7 +5,8 @@
             [attractor.context :as context] [attractor.workflow :as workflow] [os :as os]
             [attractor.conversations :as conversations]
             [attractor.interviewer :as interviewer]
-            [attractor.agents.registry :as registry]))
+            [attractor.agents.registry :as registry]
+            [attractor.rt.error :as err]))
 
 (defn- locked [lock f]
   (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur)))
@@ -40,14 +41,14 @@
   (when-let [entry (get @(:sessions hub) id)]
     (locked (:conversation_lock hub)
       (fn []
-        (try
+        (err/try*
           (let [snapshot (conversations/snapshot (:agent entry))
                 snapshot (update snapshot :threads
                            (fn [threads]
                              (mapv #(if (= id (:thread_id %))
                                       (update % :pending into @(:pending entry)) %) threads)))]
             (conversations/save! (:conversations hub) snapshot))
-          (catch Object e
+          (catch :all e
             (reset! (:conversation_error hub) (error-data e))
             (throw e)))))))
 (defn- conversation-boundary? [event]
@@ -87,9 +88,9 @@
   ;; Callers that must register an entry before the work can complete pass
   ;; their own completion promise and register it first.
   (let [completion (or completion (promise)) publish (or publisher deliver)]
-    (try
-      (core/future (publish completion (try {:value (f)} (catch Object e {:error (error-data e)}))))
-      (catch Object e (publish completion {:error (error-data e)})))
+    (err/try*
+      (core/future (publish completion (err/try* {:value (f)} (catch :all e {:error (error-data e)}))))
+      (catch :all e (publish completion {:error (error-data e)})))
     completion))
 (defn- cancel-entry! [hub entry]
   ;; Cancellation and final result publication share one linearization lock.
@@ -318,18 +319,18 @@
         turn {:session_id id :turn_id turn-id :completion done}
         session (:agent entry)]
     (swap! (:sessions hub) assoc-in [id :turn] turn)
-    (try
+    (err/try*
       (core/future
       (binding [agent/*event-origin* {:hub_turn_id turn-id}]
         (loop [input text queued? false behavior nil]
-          (let [result (try {:value (if queued?
+          (let [result (err/try* {:value (if queued?
                                      (agent/process-queued-input! session input behavior)
                                      (agent/process-input! session input))}
-                           (catch Object e {:error (error-data e)}))
-                result (try
+                           (catch :all e {:error (error-data e)}))
+                result (err/try*
                          (when-not (:stopped @(:admission hub)) (persist-conversation! hub id))
                          result
-                         (catch Object e {:error (assoc (error-data e) :category :conversation-storage)}))
+                         (catch :all e {:error (assoc (error-data e) :category :conversation-storage)}))
                 next-input
                 (locked (:event_lock hub)
                   (fn []
@@ -350,7 +351,7 @@
                             (deliver done (if cancelled {:error {:category :cancelled :message "Turn cancelled"}} result))
                             nil)))))]
             (when next-input (recur (:text next-input) true (:behavior next-input)))))))
-      (catch Object e (deliver done {:error (error-data e)})))
+      (catch :all e (deliver done {:error (error-data e)})))
     turn))
 
 (defn- live-thread
@@ -461,8 +462,8 @@
             _ (append-envelope! hub (assoc base :event {:type :eval_start :code code}))
             _
             (launch! (fn []
-                       (try (eval-in-user-ns! hub code (:session_id request) (:run_id request))
-                            (catch Object e
+                       (err/try* (eval-in-user-ns! hub code (:session_id request) (:run_id request))
+                            (catch :all e
                               (throw (ex-info (str e) {:category :eval-error :cause (ex-data e)})))))
                      (fn [done result]
                        ;; The event lock is not reentrant: publish the result
@@ -550,7 +551,7 @@
     (mapv (fn [[id e]] {:run_id id :source_path (:source_path e) :done (:done e) :cancelled @(:cancelled e)})
           @(:workflows hub))
     :agent/run
-    (let [agent (try (registry/resolve-agent (:agent request)) (catch Object _ (fail! :unknown-agent)))]
+    (let [agent (err/try* (registry/resolve-agent (:agent request)) (catch :all _ (fail! :unknown-agent)))]
       (when-not (string? (:prompt request)) (fail! :invalid-request))
       (let [job-id (fresh-id "agent") cancelled (atom false) completion (promise)
             base {:source :agent :agent agent :agent_id job-id}
@@ -680,7 +681,7 @@
   (locked (:admission_lock hub) #(swap! (:admission hub) assoc :stopped true))
   ;; Preserve the last runnable state before shutdown closes live sessions.
   (doseq [id (keys @(:sessions hub))]
-    (try (persist-conversation! hub id) (catch Object _ nil)))
+    (err/try* (persist-conversation! hub id) (catch :all _ nil)))
   (loop [] (when-let [packet (async/poll! (:mailbox hub))]
              (reply! packet {:error {:category :stopped}}) (recur)))
   (repair/stop! @(:repair hub))
@@ -706,8 +707,8 @@
           (when-let [turn (:turn entry)]
             (when-not (realized? (:completion turn))
               (deliver (:completion turn) {:error {:category :cancelled :message "Turn cancelled"}}))))))
-    (try (conversations/close! (:conversations hub))
-         (catch Object e (reset! (:conversation_error hub) (error-data e))))
+    (err/try* (conversations/close! (:conversations hub))
+         (catch :all e (reset! (:conversation_error hub) (error-data e))))
     (let [error (or failure @(:conversation_error hub) (first (keep #(get (deref @(:cancellation %)) :error) entries)))
           result (if error {:error error} {:value {:stopped true}})]
       (locked (:admission_lock hub)
@@ -773,11 +774,11 @@
                :user_ns (create-ns (user-ns-name))
                :sessions (atom {}) :log (atom {:events [] :cursor 0 :clients #{}})}
           hub (init-user-ns! hub)]
-      (try
+      (err/try*
         (core/future
-          (try
+          (err/try*
             (let [scope (core/scope-open) failure (atom nil)]
-              (try
+              (err/try*
               (when-let [config (:repair_config opts)]
                 (reset! (:repair hub)
                   (repair/start! config
@@ -795,21 +796,21 @@
                                      (str "Repair triage advisory (do not replay side effects): "
                                           (:summary diagnosis) "\n" (:advice diagnosis)))
                                    (when (and (= "procedural" (:classification diagnosis)) (:harness @session))
-                                     (try (agent/request-refinement! session :repair-triage
+                                     (err/try* (agent/request-refinement! session :repair-triage
                                             {:instructions (str (:summary diagnosis) "\n" (:advice diagnosis))})
-                                          (catch Object _ nil))))))})))
+                                          (catch :all _ nil))))))})))
               (deliver ready {:value true})
                 (loop []
                   (let [packet (async/<! (:mailbox hub))]
                     (when-not packet (fail! :supervisor-stopped))
                     (when-not (= :hub/stop (:op (:request packet)))
-                      (reply! packet (try {:value (operation! hub (:request packet))}
-                                          (catch Object e {:error (error-data e)})))
+                      (reply! packet (err/try* {:value (operation! hub (:request packet))}
+                                          (catch :all e {:error (error-data e)})))
                       (recur))))
-                (catch Object e (reset! failure (error-data e))
+                (catch :all e (reset! failure (error-data e))
                                 (deliver ready {:error (error-data e)}))
                 (finally (shutdown! hub scope @failure))))
-            (catch Object e (deliver ready {:error (error-data e)}))))
-        (catch Object e (deliver ready {:error (error-data e)})))
+            (catch :all e (deliver ready {:error (error-data e)}))))
+        (catch :all e (deliver ready {:error (error-data e)})))
       (when-let [error (:error @ready)] (throw (ex-info "Hub startup failed" error)))
       hub)))

@@ -13,7 +13,8 @@
             [attractor.interviewer :as interviewer]
             [attractor.fan-in :as fanin]
             [attractor.fan-in-llm :as fanin-llm]
-            [attractor.status :as status]))
+            [attractor.status :as status]
+            [attractor.rt.error :as err]))
 
 ;; Shape to handler type mapping (Section 2.8)
 (def shape-to-type
@@ -50,9 +51,9 @@
 
 (defn- parsed-tool-timeout-ms [node]
   (when (some? (:timeout node))
-    (let [parsed (try
+    (let [parsed (err/try*
                    (parser/parse-duration-ms (:timeout node))
-                   (catch Object _ ::invalid-timeout))]
+                   (catch :all _ ::invalid-timeout))]
       (if (and (number? parsed) (> parsed 0) (<= parsed Long/MAX_VALUE))
         (long parsed)
         (throw
@@ -91,14 +92,14 @@
                     (cond
                       @stop-watcher nil
                       (and cancelled? (cancelled?))
-                      (try
+                      (err/try*
                         ((:cleanup environment))
-                        (catch Object _ nil))
+                        (catch :all _ nil))
                       :else
                       (do
                         (core/sleep 2)
                         (recur)))))]
-    (try
+    (err/try*
       (let [res ((:exec_command environment) cmd timeout-ms (os/cwd) env-vars)
             context-updates (tool-context-updates (:stdout res) (:stderr res))]
         (cond
@@ -124,23 +125,23 @@
            :failure_reason (str "Tool exited with code " (:exit_code res)
                                 ": " (:stderr res))
            :context_updates context-updates}))
-      (catch Object e
+      (catch :all e
         {:status :fail :failure_reason (str "Tool execution exception: " e)})
       (finally
         (reset! stop-watcher true)
         @watcher
-        (try
+        (err/try*
           ((:cleanup environment))
-          (catch Object _ nil))))))
+          (catch :all _ nil))))))
 
 (defn handle-tool [node context graph _logs-root]
-  (try
+  (err/try*
     (let [cmd (or (:tool_command (:attrs node)) (:tool_command node) "")
           timeout-ms (parsed-tool-timeout-ms node)]
       (if (str/blank? cmd)
         {:status :fail :failure_reason "No tool_command specified"}
         (handle-owned-tool node cmd timeout-ms (exported-environment graph context))))
-    (catch Object e
+    (catch :all e
       (merge {:status :fail
               :failure_reason (str "Tool execution exception: " e)}
              (select-keys (or (ex-data e) {}) [:category :retryable])))))
@@ -167,7 +168,7 @@
        (os/sh "mkdir" "-p" stage-dir)
        (io/spit (str stage-dir "/prompt.md") prompt)
 
-       (try
+       (err/try*
          (let [backend-result (if backend
                                 (backend
                                   (assoc node :attractor.tool-hooks/invocation
@@ -207,7 +208,7 @@
                  (io/spit (str stage-dir "/status.json")
                           (status/outcome->status-json outcome)))
                outcome)))
-         (catch Object e
+         (catch :all e
            (let [cancelled? (= :cancelled (:category (ex-data e)))
                  fail-outcome {:status (if cancelled? :cancelled :fail) :failure_reason (str e)}]
              (when-not (or engine-managed-status? cancelled?)
@@ -232,7 +233,7 @@
               ;; for wait.human nodes.
               timeout-seconds (let [raw (get-in node [:attrs :human.timeout_seconds])]
                                 (when-not (str/blank? (str raw))
-                                  (try (Double/parseDouble (str raw)) (catch Object _ nil))))
+                                  (err/try* (Double/parseDouble (str raw)) (catch :all _ nil))))
               question (cond-> {:text (or (:label node) "Select an option:")
                                 :type :multiple_choice
                                 :options opts
@@ -325,8 +326,8 @@
             (let [[index edge] (first pending)
                   ;; Cloning and launching may fail after siblings have started.
                   ;; Keep the original exception, signal them, and join normally.
-                  launched (try {:worker {:index index :future (launch index edge branch-cancelled?)}}
-                                (catch Object e {:error e}))]
+                  launched (err/try* {:worker {:index index :future (launch index edge branch-cancelled?)}}
+                                (catch :all e {:error e}))]
               (if (:error launched)
                 (do (reset! stop true)
                     (recur (rest pending) active completed (:error launched)))
@@ -362,7 +363,7 @@
                       ;; propagation; restoration: docs/let-go-followups.md.
                       (let [branch-started (System/currentTimeMillis)]
                         (emit {:type :parallel.branch_started :branch target-id :index index})
-                        (try
+                        (err/try*
                           (let [result (if cancellation-aware?
                                          (execute-branch-fn branch-start branch-ctx graph branch-logs branch-cancelled?)
                                          (execute-branch-fn branch-start branch-ctx graph branch-logs))]
@@ -380,7 +381,7 @@
                                          :success false :cancelled true})
                                   {:index index :result {:status :cancelled :id target-id :node_id target-id}})
                               {:index index :error e}))
-                          (catch Object e
+                          (catch :all e
                             (emit {:type :parallel.branch_completed :branch target-id :index index
                                    :duration_ms (- (System/currentTimeMillis) branch-started)
                                    :success false :error (str e)})
@@ -468,7 +469,7 @@
 
 (defn make-manager-loop-handler [runtime]
   (fn [node ctx graph logs-root]
-    (try
+    (err/try*
       (let [callbacks (runtime-value runtime)
             child-dotfile (manager-setting node graph :stack.child_dotfile nil)
             autostart? (setting-true?
@@ -592,7 +593,7 @@
                       (when (contains? actions "wait")
                         (cooperative-sleep poll-ms))
                       (recur (inc cycle) next-last-steered-at)))))))))
-      (catch Object e
+      (catch :all e
         {:status :fail
          :failure_reason (str "Manager loop failed: " e)}))))
 

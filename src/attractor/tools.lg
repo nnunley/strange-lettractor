@@ -1,7 +1,8 @@
 (ns attractor.tools
   (:require [clojure.string :as str]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 ;; Truncation and tool functions extracted from attractor.agent.
 ;; agent.lg requires this namespace and delegates.
@@ -74,7 +75,7 @@
 
 ;; Tool definitions
 (defn tool-read-file [path & [start-line end-line]]
-  (try
+  (err/try*
     (let [content (io/slurp path)]
       (if (or start-line end-line)
         (let [lines (str/split content #"\n")
@@ -83,40 +84,40 @@
               sliced (subvec (vec lines) s e)]
           (str/join "\n" sliced))
         content))
-    (catch Object e
+    (catch :all e
       (str "Error reading file " path ": " e))))
 
 (defn tool-write-file [path content]
-  (try
+  (err/try*
     (io/spit path content)
     (str "Successfully wrote to " path)
-    (catch Object e
+    (catch :all e
       (str "Error writing file " path ": " e))))
 
 (defn tool-edit-file [path old-string new-string]
-  (try
+  (err/try*
     (let [content (io/slurp path)]
       (if (str/includes? content old-string)
         (let [updated (str/replace-first content old-string new-string)]
           (io/spit path updated)
           (str "Successfully edited " path))
         (str "Error: old_string not found in " path)))
-    (catch Object e
+    (catch :all e
       (str "Error editing file " path ": " e))))
 
 (defn tool-execute-command [cmd & [timeout-ms]]
-  (try
+  (err/try*
     (let [args (str/split (str/trim cmd) #"\s+")
           res (apply os/sh args)]
       {:exit (:exit res)
        :stdout (:out res)
        :stderr (:err res)})
-    (catch Object e
+    (catch :all e
       {:exit 1 :stdout "" :stderr (str "Execution error: " e)})))
 
 (defn tool-directory-list [dir]
-  (try
+  (err/try*
     (let [entries (os/ls (or dir "."))]
       (str/join "\n" (map (fn [e] (str (if (:dir? e) "[DIR]  " "[FILE] ") (:name e))) entries)))
-    (catch Object e
+    (catch :all e
       (str "Error listing directory " dir ": " e))))

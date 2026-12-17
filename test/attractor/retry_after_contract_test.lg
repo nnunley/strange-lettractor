@@ -1,5 +1,5 @@
 (ns attractor.retry-after-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (deftest leap-second-http-dates-preserve-the-final-second
   (let [n (now)
@@ -29,12 +29,12 @@
   (doseq [value ["-2" "NaN" "Inf" "Infinity" "-Inf" "1e999" "not a delay"]]
     (let [error (llm/provider-error "fixture" {:status 429 :headers {"Retry-After" value}})
           observed (promise)
-          result (try (llm/retry (fn [] (throw error))
+          result (err/try* (llm/retry (fn [] (throw error))
                         {:base_delay 2.0 :jitter false
                          :sleep_fn (fn [delay]
                                      (deliver observed delay)
                                      (throw (ex-info "observed backoff" {:category :observed-backoff})))})
-                      nil (catch Object e e))]
+                      nil (catch :all e e))]
       (is (nil? (:retry_after (ex-data error))))
       (is (= :observed-backoff (:category (ex-data result))))
       (is (= 2.0 (deref observed 0 :no-backoff))))))
@@ -63,11 +63,11 @@
                   :Retry-After :retry-after :RETRY-AFTER :ReTrY-AfTeR]]
     (let [error (llm/provider-error "fixture"
                   {:status 429 :headers {header "90"} :body {"error" {"message" "slow down"}}})
-          result (try (llm/retry (fn [] (throw error))
+          result (err/try* (llm/retry (fn [] (throw error))
                         {:max_delay 60.0
                          :on_retry (fn [_ _ _]
                                      (throw (ex-info "unexpected retry" {:category :unexpected-retry})))})
-                      nil (catch Object e e))]
+                      nil (catch :all e e))]
       (is (= :rate-limit (:category (ex-data result))))
       (is (= 90.0 (:retry_after (ex-data result)))))))
 
@@ -80,9 +80,9 @@
 (deftest distant-http-date-prevents-a-retry-beyond-max-delay
   (let [error (llm/provider-error "fixture"
                 {:status 429 :headers {"Retry-After" "Thu, 01 Jan 2099 00:00:00 GMT"}})
-        result (try (llm/retry (fn [] (throw error))
+        result (err/try* (llm/retry (fn [] (throw error))
                       {:max_delay 60.0
                        :on_retry (fn [_ _ _] (throw (ex-info "unexpected retry" {})))})
-                    nil (catch Object e e))]
+                    nil (catch :all e e))]
     (is (identical? error result))
     (is (> (or (:retry_after (ex-data result)) 0) 60.0))))

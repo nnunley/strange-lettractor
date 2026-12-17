@@ -1,7 +1,8 @@
 (ns attractor.hub-http
   "HTTP controls over a supplied hub request function; no execution registry."
   (:require [attractor.ids :as ids] [clojure.string :as str] [json :as json]
-            [attractor.graphviz :as graphviz] [attractor.thread-ui :as thread-ui]))
+            [attractor.graphviz :as graphviz] [attractor.thread-ui :as thread-ui]
+            [attractor.rt.error :as err]))
 
 (defn- response [value & [status]]
   {:status (or status 200)
@@ -27,16 +28,16 @@
                    (assoc (select-keys (:question entry) [:text :options :default :timeout_seconds :stage :metadata])
                           :type (name (get-in entry [:question :type])))]) entries)))
 (defn- read-answer [body]
-  (let [value (try (get (json/read-json (or body "{}")) "answer")
-                   (catch Object _ nil))]
+  (let [value (err/try* (get (json/read-json (or body "{}")) "answer")
+                   (catch :all _ nil))]
     (when-not (string? value) (throw (ex-info "Expected a string answer" {:category :invalid-request})))
     value))
 
 (defn- submit [request! req]
   (let [body (:body req)
-        parsed (try (if (and (string? body) (str/starts-with? (str/trim body) "{"))
+        parsed (err/try* (if (and (string? body) (str/starts-with? (str/trim body) "{"))
                       (json/read-json body) body)
-                    (catch Object _ (throw (ex-info "Invalid submission JSON" {:category :invalid-request}))))
+                    (catch :all _ (throw (ex-info "Invalid submission JSON" {:category :invalid-request}))))
         source (if (string? parsed) parsed (or (get parsed "dot") (get parsed :dot)))
         run (ask request! :workflow/run {:dot_source source
                                          :preparation_timeout_ms (get req :preparation-timeout-ms 30000)})
@@ -53,7 +54,7 @@
 
 (defn- event-cursor [req event-count]
   (if-let [raw (or (get-in req [:headers "Last-Event-ID"]) (get-in req [:headers "last-event-id"]))]
-    (let [last-id (try (parse-long (str/trim raw)) (catch Object _ nil))]
+    (let [last-id (err/try* (parse-long (str/trim raw)) (catch :all _ nil))]
       (when-not (and (integer? last-id) (<= -1 last-id) (< last-id event-count))
         (throw (ex-info "Invalid event cursor" {:category :invalid-cursor})))
       (inc last-id))
@@ -61,7 +62,7 @@
 
 (defn- event-body [request! id from]
   (lazy-seq
-   (try
+   (err/try*
     (loop [heartbeat-at (+ (System/nanoTime) 1000000000)]
       (let [history (ask request! :workflow/events {:run_id id :from from}) events (:events history)]
         (if (seq events)
@@ -83,7 +84,7 @@
               (>= (System/nanoTime) heartbeat-at)
               (cons ": keep-alive\n\n" (event-body request! id from))
               :else (do (sleep 25) (recur heartbeat-at)))))))
-    (catch Object e
+    (catch :all e
       (list (str "event: stream.error\ndata: "
                  (json/write-json
                    (merge {:run_id id :next_event_id from
@@ -94,7 +95,7 @@
 
 (defn- pipeline-handler [request!]
   (fn [req]
-    (try
+    (err/try*
       (let [path (or (:path req) "") raw-method (or (:request-method req) :get)
             method (keyword (str/lower-case (if (keyword? raw-method) (name raw-method) (str raw-method))))]
         (cond
@@ -145,7 +146,7 @@
                     (response {:error "Question not found"} 404)))
                 :else (response {:error "Unknown sub-route"} 404))))
           :else (response {:error "Endpoint not found"} 404)))
-      (catch Object e
+      (catch :all e
         (response (merge {:error (ex-message e)} (select-keys (ex-data e) [:request_id :outcome_unknown]))
                   (case (:category (ex-data e))
                     :unknown-run 404 :unknown-question 404 :invalid-request 400 :invalid-cursor 400
@@ -176,13 +177,13 @@
                (not= "application/json" (str/lower-case (str/trim (first (str/split (or (header req "content-type") "") #";"))))))
       (throw (ex-info "JSON content type required" {:category :forbidden})))))
 (defn- browser-handler [request! req]
-  (try
+  (err/try*
     (let [path (:path req) method (keyword (str/lower-case (name (or (:request-method req) :get))))
           _ (browser-request! req method)
           body (when (= method :post)
-                 (try (let [value (json/read-json (or (:body req) "{}"))]
+                 (err/try* (let [value (json/read-json (or (:body req) "{}"))]
                         (when-not (map? value) (throw (ex-info "Expected JSON object" {}))) value)
-                      (catch Object _ (throw (ex-info "Expected JSON object" {:category :invalid-request})))))
+                      (catch :all _ (throw (ex-info "Expected JSON object" {:category :invalid-request})))))
           parts (str/split path #"/") id (nth parts 2 nil) action (nth parts 3 nil)
           reply (fn [op fields] (browser-response (ask request! op fields) 200))]
       (cond
@@ -206,7 +207,7 @@
           "resume" (reply :thread/resume {:thread_id id})
           (browser-response {:error "Unknown thread action"} 404))
         :else (browser-response {:error "Endpoint not found"} 404)))
-    (catch Object e
+    (catch :all e
       (browser-response (merge {:error (ex-message e)} (select-keys (ex-data e) [:request_id :outcome_unknown]))
                         (case (:category (ex-data e)) :forbidden 403 :invalid-request 400
                           :unknown-thread 404 :thread-archived 409 :thread-live 409 :incomplete-tool-turn 409

@@ -20,7 +20,8 @@
             [clojure.string :as str]
             [hash :as hash]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (def default-policy
   "Default comparison policy. Only behavioral regressions hold promotion:
@@ -217,14 +218,14 @@
     gates))
 
 (defn- run-custom-gate [gate summary]
-  (try
+  (err/try*
     (let [stripped (assoc summary :final-text (strip-mcp-blocks (:final-text summary)))
           outcome ((:fn gate) stripped)]
       (if (map? outcome)
         {:gate :custom :id (:id gate) :pass (boolean (:pass outcome))
          :detail (str (:detail outcome))}
         {:gate :custom :id (:id gate) :pass (boolean outcome) :detail "custom"}))
-    (catch Object error
+    (catch :all error
       {:gate :custom :id (:id gate) :pass false
        :detail (str "gate threw: " (ex-message error))})))
 
@@ -256,8 +257,8 @@
   (validate-run-args! task selection session-opts)
   (let [gates (validate-custom-gates! custom-gates)
         t0 (System/currentTimeMillis)
-        outcome (try (drive-session task selection session-opts complete-fn)
-                     (catch Object error
+        outcome (err/try* (drive-session task selection session-opts complete-fn)
+                     (catch :all error
                        {:status :error :error (ex-message error)
                         :final-text "" :history [] :request nil
                         :skills-config-digest nil}))

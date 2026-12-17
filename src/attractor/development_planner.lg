@@ -1,6 +1,7 @@
 (ns attractor.development-planner
   (:require [clojure.string :as str] [json :as json]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- reject! [reason]
   (throw (ex-info (str "Development planner: " (name reason))
@@ -92,8 +93,8 @@
                      (when-not (fits? input schema) (reject! :planner-input-too-large))
                      (when (>= @calls (:max_calls options)) (reject! :planner-call-limit))
                      (swap! calls inc)
-                     (let [result (try (llm/generate-object model (prompt input) schema native-options)
-                                       (catch Object e (check-cancel!) (throw e)))]
+                     (let [result (err/try* (llm/generate-object model (prompt input) schema native-options)
+                                       (catch :all e (check-cancel!) (throw e)))]
                        (check-cancel!)
                        (:output result)))
             decision

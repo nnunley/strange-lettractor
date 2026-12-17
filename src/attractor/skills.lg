@@ -21,7 +21,8 @@
             [clojure.string :as str]
             [hash :as hash]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (def per-skill-max-bytes
   "Maximum admitted prompt bytes for one skill (SKILL.md plus references)."
@@ -100,12 +101,12 @@
 (defn local-file-access
   "Real-filesystem accessors for the CLI and for tests that use temp dirs."
   []
-  {:read-text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+  {:read-text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
    :file-exists (fn [path] (some? (os/stat path)))
    :list-dir (fn [path]
-               (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+               (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                               (os/ls path)))
-                    (catch Object _ [])))})
+                    (catch :all _ [])))})
 
 (defn env-file-access
   "Adapt an agent execution environment to loader accessors. :list-dir is
@@ -114,13 +115,13 @@
   [environment]
   {:read-text (or (:read_text environment)
                   (when-let [read-file (:read_file environment)]
-                    (fn [path] (try (read-file path nil nil) (catch Object _ nil)))))
+                    (fn [path] (err/try* (read-file path nil nil) (catch :all _ nil)))))
    :file-exists (:file_exists environment)
    :list-dir (when-let [list-directory (:list_directory environment)]
                (fn [path]
-                 (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                 (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                                 (list-directory path 1)))
-                      (catch Object _ []))))})
+                      (catch :all _ []))))})
 
 ;; ---------------------------------------------------------------------------
 ;; Manifest schema (data-only).
@@ -161,15 +162,15 @@
 (defn- parse-manifest! [text id manifest-path]
   "Parse and validate the manifest. Returns {:manifest :entries}; the
    entries come from the single validation pass."
-  (let [manifest (try (edn/read-string text)
-                      (catch Object _
+  (let [manifest (err/try* (edn/read-string text)
+                      (catch :all _
                         (fail! :skill-manifest-invalid {:skill_id id :reason :manifest-not-edn
                                                        :path manifest-path})))]
     {:manifest manifest :entries (validate-manifest! manifest id)}))
 
 (defn- read-or-nil [read-text path]
   (when read-text
-    (try (read-text path) (catch Object _ nil))))
+    (err/try* (read-text path) (catch :all _ nil))))
 
 (defn- manifest-info
   "Light manifest read: digest plus validated manifest, without bodies.
@@ -179,7 +180,7 @@
   (when (non-blank-string? root)
     (let [manifest-path (str root "/" id "/" manifest-file)]
       (if (and file-exists
-               (try (not (file-exists manifest-path)) (catch Object _ false)))
+               (err/try* (not (file-exists manifest-path)) (catch :all _ false)))
         nil
         (let [text (read-or-nil read-text manifest-path)]
           (when (nil? text)
@@ -196,8 +197,8 @@
 
 
 (defn- present? [file-exists path]
-  (try (boolean (when file-exists (file-exists path)))
-       (catch Object _ true)))
+  (err/try* (boolean (when file-exists (file-exists path)))
+       (catch :all _ true)))
 
 (defn- assemble-body
   "Assemble the prompt body: SKILL.md verbatim, references with headers."
@@ -463,13 +464,13 @@
    per-skill entries."
   [read-text file-exists path]
   (if (or (nil? path) (false? (when file-exists
-                                (try (file-exists path) (catch Object _ false)))))
+                                (err/try* (file-exists path) (catch :all _ false)))))
     {}
     (let [text (read-or-nil read-text path)]
       (if (nil? text)
         {}
-        (let [data (try (edn/read-string text)
-                        (catch Object _
+        (let [data (err/try* (edn/read-string text)
+                        (catch :all _
                           (fail! :skill-approvals-invalid {:path path})))]
           (when-not (map? data)
             (fail! :skill-approvals-invalid {:path path :reason :not-a-map}))

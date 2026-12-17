@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [attractor.conditions :as c]
             [attractor.context :as ctx] [attractor.pipeline :as pipeline]
-            [attractor.ids :as ids] [io :as io] [os :as os]))
+            [attractor.ids :as ids] [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 
 (deftest test-condition-evaluation
   (testing "Outcome matching"
@@ -97,8 +98,8 @@
   (doseq [condition ["&&" "&& outcome=success" "outcome=success &&" "outcome=success && && context.ok=true"]]
     (is (some? (c/validate-condition-syntax condition)))
     (is (= :condition_syntax
-           (try (c/evaluate-condition condition {:status :success} {"ok" "true"}) nil
-                (catch Object e (:category (ex-data e))))))
+           (err/try* (c/evaluate-condition condition {:status :success} {"ok" "true"}) nil
+                (catch :all e (:category (ex-data e))))))
     (let [prepared (pipeline/prepare
                      (str "digraph G { start [shape=Mdiamond]; exit [shape=Msquare]; start -> exit [condition=\"" condition "\"]; }"))]
       (is (some #(= "condition_syntax" (:rule %)) (:diagnostics prepared))))))

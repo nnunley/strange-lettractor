@@ -10,7 +10,8 @@
             [attractor.status :as status]
             [json :as json]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn- test-logs [label]
   (str (os/temp-dir) "/attractor-status-contract-" label "-"
@@ -330,9 +331,9 @@
            ["invalid string status" {:status "unknown"}]
            ["invalid keyword status" {:status :skipped}]]]
     (testing label
-      (let [result (try
+      (let [result (err/try*
                      {:json (status/outcome->status-json outcome)}
-                     (catch Object error {:error error}))]
+                     (catch :all error {:error error}))]
         (is (= :status_contract_error
                (:category (ex-data (:error result)))))
         (is (= false (:retryable (ex-data (:error result)))))
@@ -368,9 +369,9 @@
            ["context updates" {:status :success :context_updates []}]
            ["notes" {:status :success :notes 9}]]]
     (testing label
-      (let [result (try
+      (let [result (err/try*
                      {:json (status/outcome->status-json outcome)}
-                     (catch Object error {:error error}))]
+                     (catch :all error {:error error}))]
         (is (= :status_contract_error
                (:category (ex-data (:error result)))))
         (is (= false (:retryable (ex-data (:error result)))))
@@ -378,10 +379,10 @@
 
 (deftest stage-artifact-writer-does-not-persist-an-implicit-success
   (let [logs (test-logs "artifact-invalid-status")
-        result (try
+        result (err/try*
                  (context/write-stage-artifacts logs "stage" nil nil {})
                  {:returned true}
-                 (catch Object error {:error error}))]
+                 (catch :all error {:error error}))]
     (is (= :status_contract_error
            (:category (ex-data (:error result)))))
     (is (= false (:retryable (ex-data (:error result)))))
@@ -414,10 +415,10 @@
                   (fn [_ _ _]
                     {:status :cancelled
                      :failure_reason "Pipeline cancelled"}))
-        result (try
+        result (err/try*
                  {:outcome (handler {:id "stage" :prompt "work"}
                                     (context/make-context) {} logs)}
-                 (catch Object error {:error error}))]
+                 (catch :all error {:error error}))]
     (is (nil? (:error result)))
     (is (= :cancelled (get-in result [:outcome :status])))
     (is (= "Pipeline cancelled"

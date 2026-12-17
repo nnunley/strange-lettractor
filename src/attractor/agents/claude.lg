@@ -1,6 +1,7 @@
 (ns attractor.agents.claude
   (:require [attractor.ids :as ids] [attractor.execution :as execution] [clojure.core :as core]
-            [clojure.string :as str] [io :as io] [os :as os] [json :as json]))
+            [clojure.string :as str] [io :as io] [os :as os] [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
@@ -34,12 +35,12 @@
                      :max_command_timeout_ms (:timeout_ms opts) :env_policy :all})
         started (atom false)
         emit! (fn [type record text]
-                (try (callback (cond-> {:source :claude :job_id job-id :session_id @session-id
+                (err/try* (callback (cond-> {:source :claude :job_id job-id :session_id @session-id
                                          :type type :event record} text (assoc :text text)))
-                     (catch Object e (fail! :claude-callback "Claude agent event callback failed"))))
+                     (catch :all e (fail! :claude-callback "Claude agent event callback failed"))))
         record! (fn [line]
                   (when (> (count (bytes line)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
-                  (let [record (try (json/read-json line) (catch Object e (fail! :claude-protocol "Malformed Claude JSON record")))
+                  (let [record (err/try* (json/read-json line) (catch :all e (fail! :claude-protocol "Malformed Claude JSON record")))
                         type (get record "type") sid (get record "session_id")]
                     (when-not (and (map? record) (string? type)) (fail! :claude-protocol "Invalid Claude record"))
                     (when @terminal (fail! :claude-protocol "Claude emitted a record after its terminal result"))
@@ -72,8 +73,8 @@
             deadline (+ (System/currentTimeMillis) (:timeout_ms opts))]
         (reset! reader (io/open stdout :read))
         (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
-        (future (try (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
-                     (catch Object e (deliver completion {:error e}))))
+        (future (err/try* (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
+                     (catch :all e (deliver completion {:error e}))))
         (reset! started true)
         (loop [pending "" total 0]
           (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))

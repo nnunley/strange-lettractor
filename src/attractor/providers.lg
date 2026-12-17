@@ -19,7 +19,8 @@
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (def protocols
   #{:openai-responses :anthropic-messages :gemini-generate-content :openai-chat-completions})
@@ -152,8 +153,8 @@
   "Parse one attractor.edn text into {id entry}. Only the :providers key is
    understood; anything else is an error so typos cannot silently disappear."
   [source text]
-  (let [forms (try (edn/read-all-string (str text))
-                   (catch Object e (throw (configuration-error
+  (let [forms (err/try* (edn/read-all-string (str text))
+                   (catch :all e (throw (configuration-error
                                             (str "attractor.edn " source " is not readable EDN at "
                                                  (reader-position (ex-message e))
                                                  " (check quotes and brackets near there)")
@@ -175,7 +176,7 @@
 (defn- file-mode
   "Octal permission string of a file, or nil when it cannot be determined."
   [path]
-  (let [attempt (fn [& args] (let [r (try (apply os/sh args) (catch Object _ nil))]
+  (let [attempt (fn [& args] (let [r (err/try* (apply os/sh args) (catch :all _ nil))]
                                (when (and r (= 0 (:exit r))) (str/trim (:out r)))))]
     (or (attempt "/usr/bin/stat" "-f" "%Lp" path)
         (attempt "/usr/bin/stat" "-c" "%a" path)

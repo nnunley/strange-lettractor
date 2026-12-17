@@ -2,7 +2,8 @@
   (:require [clojure.string :as str] [os :as os] [json :as json] [http :as http]
             [attractor.llm :as llm] [attractor.agent :as agent] [attractor.profiles :as profiles]
             [attractor.providers :as providers] [attractor.execution :as execution]
-            [live.provider-matrix-checks :as checks] [attractor.ids :as ids]))
+            [live.provider-matrix-checks :as checks] [attractor.ids :as ids]
+            [attractor.rt.error :as err]))
 
 (defn model-for [provider protocol override]
   (or override
@@ -32,11 +33,11 @@
   (let [missing-model (str "attractor-nonexistent-model-" (ids/uuid-text))
         attempts (atom 0)
         client (observed-client provider adapter-options delegate attempts)
-        outcome (try (llm/generate (str provider "/" missing-model)
+        outcome (err/try* (llm/generate (str provider "/" missing-model)
                        "Reply with one word: ready."
                        {:client client :max_retries 2 :timeout {:total 30}})
                      {:unexpected_success true}
-                     (catch Object e (ex-data e)))]
+                     (catch :all e (ex-data e)))]
     (when-not (and (= :not-found (:category outcome))
                    (= false (:retryable outcome))
                    (= 404 (:status_code outcome))
@@ -50,10 +51,10 @@
 (defn- rate-limit-journey [provider model adapter-options delegate]
   (let [attempts (atom 0)
         client (observed-client provider adapter-options delegate attempts)
-        outcome (try {:response (llm/generate (str provider "/" model)
+        outcome (err/try* {:response (llm/generate (str provider "/" model)
                                   "Reply with one word: ready."
                                   {:client client :max_retries 0 :timeout {:total 30}})}
-                     (catch Object e {:error (ex-data e)}))
+                     (catch :all e {:error (ex-data e)}))
         error (:error outcome)]
     (cond
       (not= 1 @attempts)
@@ -88,7 +89,7 @@
      [:structured (fn [] (let [schema {:type "object" :properties {"name" {:type "string"} "age" {:type "integer"}} :required ["name" "age"]}
                                ask (fn [] (llm/generate-object spec "Extract the person's name and integer age from: Alice is 30 years old. Respond with JSON only." schema opts))
                                ;; Compatible endpoints lack strict schema mode; one retry absorbs a stray non-JSON reply.
-                               r (if compat (try (ask) (catch Object _ (ask))) (ask))]
+                               r (if compat (err/try* (ask) (catch :all _ (ask))) (ask))]
                            (checks/alice-extraction-evidence (:output r))))]
      [:tool-continuation (fn [] (let [calls (atom 0)
                                      r (llm/generate spec "Use the get_time tool, then tell me the time it returned."
@@ -200,8 +201,8 @@
                                                                   :default_provider provider})
                                    r (llm/generate spec nil (assoc opts :client image-client :messages [{:role :user :content [{:kind :text :text "Name the two solid colors in this image from left to right. Reply with only the two lowercase color names separated by a comma."}
                                                                                                       {:kind :image :image {:data (base64-decode image-fixture-png) :media_type "image/png"}}]}]))]
-                               (try (merge @wire (checks/image-evidence (:text r)))
-                                    (catch Object e
+                               (err/try* (merge @wire (checks/image-evidence (:text r)))
+                                    (catch :all e
                                       (throw (ex-info (ex-message e) (merge (ex-data e) @wire))))))))]
      [:image-url
       (fn []
@@ -220,8 +221,8 @@
                                 :messages [{:role :user :content
                                             [{:kind :text :text "Identify the animal and its predominant fur color in the image. Reply with only the lowercase animal name and color separated by a comma. Use a basic color name."}
                                              {:kind :image :image {:url url :media_type "image/jpeg"}}]}]))]
-            (try (merge @wire (checks/url-image-evidence (:text result)))
-                 (catch Object e
+            (err/try* (merge @wire (checks/url-image-evidence (:text result)))
+                 (catch :all e
                    (throw (ex-info (ex-message e) (merge (ex-data e) @wire))))))))]
      [:reasoning (fn [] (if compat :skipped
                           (let [r (llm/generate spec "Compute the least nonnegative residue of 7 raised to the power 123 modulo 1009. Work it out carefully, then give only the final integer." (assoc opts :reasoning_effort "high"))]
@@ -232,8 +233,8 @@
                             (checks/reasoning-evidence r))))]
      [:invalid-key (fn [] (if compat :skipped
                             (let [bad (llm/make-client {:providers {provider (llm/make-provider-adapter provider (assoc adapter-options :api_key "invalid-key-for-matrix"))} :default_provider provider})
-                                  outcome (try (llm/generate spec "hi" {:client bad :max_retries 0}) {:unexpected true}
-                                               (catch Object e {:category (:category (ex-data e))}))]
+                                  outcome (err/try* (llm/generate spec "hi" {:client bad :max_retries 0}) {:unexpected true}
+                                               (catch :all e {:category (:category (ex-data e))}))]
                               (when-not (= :authentication (:category outcome)) (throw (ex-info "invalid key not classified" outcome)))
                               outcome)))]
      [:agent-loop
@@ -260,10 +261,10 @@
 
 (defn run-journey [target [name f]]
   (let [started (System/currentTimeMillis)
-        result (try (let [v (f)] (cond (= :skipped v) {:status :skipped :reason "unsupported compatible-endpoint capability"}
+        result (err/try* (let [v (f)] (cond (= :skipped v) {:status :skipped :reason "unsupported compatible-endpoint capability"}
                                       (= :skipped (:status v)) v
                                       :else {:status :pass :detail v}))
-                    (catch Object e
+                    (catch :all e
                       (let [data (ex-data e)
                             output (when (contains? data :output) (str (:output data)))]
                         {:status :fail :category (:category data)

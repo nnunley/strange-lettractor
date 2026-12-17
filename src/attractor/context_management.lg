@@ -2,7 +2,8 @@
   "Bounded model context independent of the full session turn ledger. Counts
    are deliberately labelled estimates: no local heuristic is a tokenizer."
   (:require [json :as json] [clojure.string :as str]
-            [attractor.llm :as llm] [attractor.operation-owner :as owner]))
+            [attractor.llm :as llm] [attractor.operation-owner :as owner]
+            [attractor.rt.error :as err]))
 
 (defn failure [message data]
   (ex-info message (merge {:category :context-length :retryable false} data)))
@@ -94,7 +95,7 @@
       (when-not (compare-and-set! cell nil operation)
         (owner/close! operation)
         (throw (failure "Context compaction already running" {:reason :busy})))
-      (try
+      (err/try*
         (let [groups
               (loop [indices eligible result []]
                 (if (empty? indices) result
@@ -144,7 +145,7 @@
           ((:publish! callbacks) snapshot projection)
           ((:event! callbacks) {:type :compaction_end :reason (:reason callbacks) :after after :boundary boundary})
           prepared)
-        (catch Object e
+        (catch :all e
           ((:event! callbacks) {:type :compaction_failed :reason (:reason callbacks)})
           (if (= :context-length (:category (ex-data e))) (throw e)
               (throw (failure "Context checkpoint failed; original context retained" {:reason :summary-failed}))))

@@ -6,7 +6,8 @@
             [os :as os]
             [attractor.agent :as agent]
             [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; WP-3: spawn_agent skill selection reaches the child session.
 
@@ -32,12 +33,12 @@
 (defn- journey-env []
   (execution/make-environment
     {:working_directory (fn [] "/repo")
-     :file_exists (fn [path] (some? (try (os/stat path) (catch Object _ nil))))
-     :read_text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+     :file_exists (fn [path] (some? (err/try* (os/stat path) (catch :all _ nil))))
+     :read_text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
      :list_directory (fn [path _depth]
-                       (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                       (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                                       (os/ls path)))
-                            (catch Object _ [])))
+                            (catch :all _ [])))
      :inspect_command (fn [_] {:exit_code 1 :stdout ""})}))
 
 (defn- make-parent [roots requests & [extra]]
@@ -118,8 +119,8 @@
         parent (make-parent roots requests {:skills ["demo"]})]
     (try
       (doseq [bad ["demo" ["ok" 42] {"id" "demo"}]]
-        (let [err (try (agent/spawn-subagent! parent {"task" "x" "skills" bad})
-                       (catch Object e e))]
+        (let [err (err/try* (agent/spawn-subagent! parent {"task" "x" "skills" bad})
+                       (catch :all e e))]
           (is (= :invalid-subagent-skills (:category (ex-data err)))
               (str "selection: " (pr-str bad)))))
       (finally (agent/close-session! parent)))))
@@ -129,8 +130,8 @@
         requests (atom [])
         parent (make-parent roots requests)
         before (count (:subagents @parent))
-        err (try (agent/spawn-subagent! parent {"task" "x" "skills" ["ghost"]})
-                 (catch Object e e))]
+        err (err/try* (agent/spawn-subagent! parent {"task" "x" "skills" ["ghost"]})
+                 (catch :all e e))]
     (try
       (is (= :skill-not-found (:category (ex-data err))))
       (is (= before (count (:subagents @parent))))
@@ -169,18 +170,18 @@
         parent (make-parent roots requests)]
     (try
       (testing "blank ids rejected at child layer"
-        (let [err (try (agent/spawn-subagent! parent {"task" "x" "skills" [""]})
-                       (catch Object e e))]
+        (let [err (err/try* (agent/spawn-subagent! parent {"task" "x" "skills" [""]})
+                       (catch :all e e))]
           (is (= :invalid-subagent-skills (:category (ex-data err))))))
       (testing "grammar violations rejected pre-read by loader"
         (doseq [bad [["../x"] ["Demo"] ["a/b"]]]
-          (let [err (try (agent/spawn-subagent! parent {"task" "x" "skills" bad})
-                         (catch Object e e))]
+          (let [err (err/try* (agent/spawn-subagent! parent {"task" "x" "skills" bad})
+                         (catch :all e e))]
             (is (= :skill-selection-invalid (:category (ex-data err)))
                 (str "selection: " (pr-str bad))))))
       (testing "duplicate ids rejected by loader"
-        (let [err (try (agent/spawn-subagent! parent {"task" "x" "skills" ["demo" "demo"]})
-                       (catch Object e e))]
+        (let [err (err/try* (agent/spawn-subagent! parent {"task" "x" "skills" ["demo" "demo"]})
+                       (catch :all e e))]
           (is (= :skill-selection-invalid (:category (ex-data err))))
           (is (= :duplicate-selected-id (:reason (ex-data err))))))
       (finally (agent/close-session! parent)))))

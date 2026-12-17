@@ -5,7 +5,8 @@
             [attractor.agent :as agent] [attractor.execution :as execution]
             [attractor.llm :as llm] [attractor.providers :as providers]
             [attractor.profiles :as profiles]
-            [live.parity-matrix-checks :as checks]))
+            [live.parity-matrix-checks :as checks]
+            [attractor.rt.error :as err]))
 
 (defn- fresh-dir []
   (let [root (str (str/replace (os/temp-dir) #"/+$" "") "/lettractor-live-matrix-"
@@ -18,11 +19,11 @@
         delegate (or (get-in options [:adapter_options :transport]) http/request)
         transport (fn [request]
                     (when (and (= :post (:method request)) (string? (:body request)))
-                      (try (swap! requests conj
+                      (err/try* (swap! requests conj
                                   (select-keys (json/read-json (:body request))
                                                ["input" "messages" "contents" "reasoning"
                                                 "thinking" "output_config" "generationConfig"]))
-                           (catch Object _ nil)))
+                           (catch :all _ nil)))
                     (delegate request))
         client (or (:llm_client options)
                    (llm/make-client {:default_provider provider
@@ -206,17 +207,17 @@
         opts (assoc (or options {}) :row row :barrier barrier :boundaries boundaries
                                   :boundary-fired (atom false))]
     (try
-      (let [outcome (try
+      (let [outcome (err/try*
                       (when setup (setup dir))
                       (reset! holder (session spec dir events requests holder opts))
                       {:answer (agent/process-input! @holder prompt)}
-                      (catch Object e
+                      (catch :all e
                         {:error {:category (:category (ex-data e))
                                  :message (ex-message e)}})
                       (finally
                         (when-let [s @holder]
-                          (try (agent/close-session! s)
-                               (catch Object e
+                          (err/try* (agent/close-session! s)
+                               (catch :all e
                                  (reset! close-error
                                          {:category (:category (ex-data e))
                                           :message (ex-message e)}))))))
@@ -238,10 +239,10 @@
                      :files files}
             _ (when-let [capture (:capture opts)] (reset! capture context))
             proof (when (nil? (:error outcome))
-                    (try (if proof-check
+                    (err/try* (if proof-check
                            (proof-check context)
                            (check dir @events (:answer outcome) history))
-                         (catch Object _ false)))
+                         (catch :all _ false)))
             expected-edit (when profile
                             (if (some #(= "apply_patch" (:name %))
                                       (profiles/profile-tools profile)) "apply_patch" "edit_file"))

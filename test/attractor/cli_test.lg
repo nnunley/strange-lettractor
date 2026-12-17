@@ -11,7 +11,8 @@
             [async :as async]
             [attractor.parser :as parser]
             [attractor.pipeline :as pipeline]
-            [attractor.transforms :as transforms]))
+            [attractor.transforms :as transforms]
+            [attractor.rt.error :as err]))
 
 (deftest canonical-validation-diagnostics-retain-cli-targets
   (testing "node diagnostics render the canonical node target"
@@ -294,7 +295,7 @@
                                        reply)
                       (request h req)))]
       (is (= :test-rejection
-             (try (cli/cmd-run ["examples/hello.dot" "--mock"])
-                  nil (catch Object e (:category (ex-data e)))))))
+             (err/try* (cli/cmd-run ["examples/hello.dot" "--mock"])
+                  nil (catch :all e (:category (ex-data e)))))))
     (is (true? @detached))
     (is (empty? @remaining))))

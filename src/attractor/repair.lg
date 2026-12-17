@@ -4,7 +4,8 @@
   (:require [clojure.core :as core] [clojure.string :as str] [clojure.edn :as edn]
             [attractor.ids :as ids] [attractor.llm :as llm]
             [attractor.harness :as harness] [attractor.operation-owner :as owner]
-            [io :as io] [os :as os] [json :as json]))
+            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn sanitize-incident
   "Only diagnostic metadata crosses into repair persistence and model prompts.
@@ -61,10 +62,10 @@
 (def ^:private terminal #{:ready :advised :failed :cancelled :interrupted :activated :activation-failed :activation-build-failed})
 (defn- emit! [r record]
   (when-let [emit (get-in r [:callbacks :emit])]
-    (try (emit {:type :repair_status :repair_id (:id record) :status (:status record)
+    (err/try* (emit {:type :repair_status :repair_id (:id record) :status (:status record)
                 :session_id (get-in record [:incident :root_session_id])
                 :summary (or (get-in record [:diagnosis :summary]) (:error record))})
-         (catch Object _ nil))))
+         (catch :all _ nil))))
 (defn- persist! [r]
   ;; The coordinator is the only disk writer. capture! never blocks on IO.
   (harness/save-harness! {:schema 1 :records (:records @(:state r))} (:path r)))
@@ -124,8 +125,8 @@ is a recovery suggestion, not permission to replay writes or other side effects.
   (let [response (complete {:model model :max_tokens 2048 :response_format {:type "json"}
                             :messages [{:role :system :content triage-prompt}
                                        {:role :user :content (pr-str incident)}]})
-        proposal (try (json/read-json (llm/response-text response))
-                      (catch Object _ (fail! "Triage did not return JSON" :repair-triage)))
+        proposal (err/try* (json/read-json (llm/response-text response))
+                      (catch :all _ (fail! "Triage did not return JSON" :repair-triage)))
         p (when (map? proposal) (into {} (map (fn [[k v]] [(keyword k) v]) proposal)))]
     (when-not (and (contains? #{"tool_use" "environment" "provider" "procedural" "framework" "unresolved"} (:classification p))
                    (every? #(string? (get p %)) [:summary :evidence :reproduction :advice])
@@ -160,7 +161,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
                        (when (> @tokens (:max_total_tokens config))
                          (fail! "Repair token budget exhausted" :repair-budget))
                        (check!) response)))]
-    (try
+    (err/try*
       (check!) (update-record! r id {:status :triaging})
       (let [incident (:incident (detail r id))
             diagnosis (owner/invoke! op #(triage complete (:triage_model config) incident))]
@@ -185,11 +186,11 @@ is a recovery suggestion, not permission to replay writes or other side effects.
               (advise (:root_session_id incident) diagnosis))
             (update-record! r id {:status :advised}))))
       (owner/finish! op)
-      (catch Object e
+      (catch :all e
         (update-record! r id (merge (select-keys (ex-data e) [:worktree :branch :commit])
                                     {:status (if (cancelled?) :cancelled :failed)
                                      :error (ex-message e) :category (:category (ex-data e))})))
-      (finally (try (owner/close! op) (catch Object _ nil))))))
+      (finally (err/try* (owner/close! op) (catch :all _ nil))))))
 
 (defn- activate-record! [r id]
   (let [cancelled? #(or @(:stopped r) (contains? (:cancelled @(:state r)) id))
@@ -197,17 +198,17 @@ is a recovery suggestion, not permission to replay writes or other side effects.
         op (owner/start! {:check! #(when (or (cancelled?) (>= (System/currentTimeMillis) deadline))
                                      (fail! "Activation cancelled or timed out" :cancelled))
                           :cleanup! (fn [] nil)})]
-    (try
+    (err/try*
       (update-record! r id {:status :activating})
       (let [result (owner/invoke! op #((get-in r [:callbacks :activate]) (:config r)
                                        (assoc (detail r id) :status :ready) cancelled?))]
         (update-record! r id result))
       (owner/finish! op)
-      (catch Object e (update-record! r id {:status :activation-failed :error (ex-message e)}))
-      (finally (try (owner/close! op) (catch Object _ nil))))))
+      (catch :all e (update-record! r id {:status :activation-failed :error (ex-message e)}))
+      (finally (err/try* (owner/close! op) (catch :all _ nil))))))
 
 (defn- coordinator! [r]
-  (try
+  (err/try*
     (loop []
       (when-not @(:stopped r)
         (let [state @(:state r) id (first (:queue state))]
@@ -217,7 +218,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
               (swap! (:state r) assoc :active nil))
             (core/sleep 10)))
         (recur)))
-    (catch Object e
+    (catch :all e
       (swap! (:state r) assoc :error (ex-message e))
       (emit! r {:id "supervisor" :status :failed :error (ex-message e)}))
     (finally
@@ -225,7 +226,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
       (swap! (:state r) update :records
              (fn [records] (into {} (map (fn [[id record]] [id (if (contains? terminal (:status record)) record
                                                                (assoc record :status :cancelled))]) records))))
-      (try (persist! r) (catch Object e (swap! (:state r) assoc :error (ex-message e))))
+      (err/try* (persist! r) (catch :all e (swap! (:state r) assoc :error (ex-message e))))
       ;; An empty directory lock is exclusive across processes. A crashed host
       ;; leaves it in place; operators can remove it only after checking ownership.
       (os/sh "rmdir" (:lock_path r))
@@ -240,7 +241,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
     (io/mkdir directory)
     (when-not (= 0 (:exit (os/sh "mkdir" lock-path)))
       (fail! (str "Repair supervisor already owns this repository, or a stale lock remains: " lock-path) :repair-in-use))
-    (try
+    (err/try*
       (let [stored (when (io/file-exists? path) (edn/read-string (io/slurp path)))
             _ (when (and stored (or (not= 1 (:schema stored)) (not (map? (:records stored)))))
                 (fail! "Invalid repair ledger" :repair-ledger))
@@ -260,7 +261,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
         ;; Rewrite legacy raw incidents before they can be inspected or reused.
         (when stored (persist! r))
         (core/future (coordinator! r)) r)
-      (catch Object e (os/sh "rmdir" lock-path) (throw e)))))
+      (catch :all e (os/sh "rmdir" lock-path) (throw e)))))
 
 (defn request-activation! [r id]
   (loop []

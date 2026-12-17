@@ -1,5 +1,5 @@
 (ns attractor.stylesheet
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str] [attractor.rt.error :as err]))
 
 ;; Split string once by separator
 (defn- split-once [s sep]
@@ -84,8 +84,8 @@
 ;; Invalid input yields no rules so transforms cannot partially apply it before
 ;; the validation phase reports the canonical stylesheet_syntax diagnostic.
 (defn parse-stylesheet [css-text]
-  (try (read-stylesheet css-text)
-       (catch Object error
+  (err/try* (read-stylesheet css-text)
+       (catch :all error
          (if (= :stylesheet-syntax (:category (ex-data error)))
            []
            (throw error)))))
@@ -142,8 +142,8 @@
      :reasoning_effort final-reasoning})))
 
 (defn validate-stylesheet-syntax [css-text]
-  (try (read-stylesheet css-text) nil
-       (catch Object error
+  (err/try* (read-stylesheet css-text) nil
+       (catch :all error
          (if (= :stylesheet-syntax (:category (ex-data error)))
            (ex-message error)
            (throw error)))))

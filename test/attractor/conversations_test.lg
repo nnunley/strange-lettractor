@@ -1,6 +1,7 @@
 (ns attractor.conversations-test
   (:require [clojure.test :refer [deftest is]] [clojure.edn :as edn]
-            [attractor.conversations :as c] [io :as io] [os :as os]))
+            [attractor.conversations :as c] [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 (defn fixture [] (str "/tmp/attractor-conversations-" (System/nanoTime)))
 (defn tree []
   (let [grandchild (atom {:id "grandchild" :model "mock/child" :state :idle :history []})
@@ -13,7 +14,7 @@
            :context_projection {:omitted_steps #{1 2}}
            :provider_profile {:api_key "secret"} :callback (fn [])
            :subagents {"child" {:session child :status :running}}})))
-(defn category [f] (try (f) nil (catch Object e (:category (ex-data e)))))
+(defn category [f] (err/try* (f) nil (catch :all e (:category (ex-data e)))))
 (deftest nested-snapshot-retains-data-without-runtime-state
   (let [s (c/snapshot (tree)) [r child grandchild] (:threads s)]
     (is (= 1 (:schema s)))
@@ -94,7 +95,7 @@
       (c/save! store s)
       (let [path (get @(:paths store) (:root_id s)) before (c/threads store)]
         (io/delete-file path) (io/mkdir path)
-        (is (true? (try (c/save! store (assoc-in s [:threads 0 :harness_steps] 99)) false (catch Object _ true))))
+        (is (true? (err/try* (c/save! store (assoc-in s [:threads 0 :harness_steps] 99)) false (catch :all _ true))))
         (is (= before (c/threads store)))
         (is (= 2 (count (os/ls root)))))
       (finally (c/close! store)))))
@@ -121,7 +122,7 @@
       (is (io/file-exists? path))
       (when (io/file-exists? path)
         (let [owner (edn/read-string (io/slurp path))
-              error (try (c/open-store root) nil (catch Object e e))]
+              error (err/try* (c/open-store root) nil (catch :all e e))]
           (is (pos? (:pid owner))) (is (string? (:host owner)))
           (is (pos? (:acquired_at_ms owner))) (is (string? (:token owner)))
           (is (= owner (:owner (ex-data error))))
@@ -132,7 +133,7 @@
 (deftest unknown-lock-is-never-taken-over
   (let [root (fixture) path (str root "/owner.lock")]
     (io/mkdir path)
-    (let [error (try (c/open-store root) nil (catch Object e e))]
+    (let [error (err/try* (c/open-store root) nil (catch :all e e))]
       (is (= :conversation-in-use (:category (ex-data error))))
       (is (some? (re-find #"Owner metadata is unavailable" (ex-message error)))))
     (is (io/file-exists? path)) (is (= [] (vec (os/ls path))))))

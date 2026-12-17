@@ -12,7 +12,8 @@
             [attractor.composition :as composition]
             [attractor.handlers :as handlers]
             [attractor.interviewer :as interviewer]
-            [attractor.status :as status]))
+            [attractor.status :as status]
+            [attractor.rt.error :as err]))
 
 (def default-max-steps 10000)
 
@@ -22,12 +23,12 @@
     (str logs-root "/" (:id node))))
 
 (defn- write-stage-status! [logs-root node outcome]
-  (try
+  (err/try*
     (let [stage-dir (stage-directory logs-root node)]
       (os/sh "mkdir" "-p" stage-dir)
       (io/spit (str stage-dir "/status.json")
                (status/outcome->status-json outcome)))
-    (catch Object error
+    (catch :all error
       ;; A rejected subpipeline path must not be used even to write its failure.
       (when-not (= :subpipeline_configuration_error (:category (ex-data error)))
         (throw error)))))
@@ -277,9 +278,9 @@
   (let [configured-timeout (:timeout node)]
     (if (nil? configured-timeout)
       {:timeout-ms nil}
-      (let [parsed (try
+      (let [parsed (err/try*
                      (parser/parse-duration-ms configured-timeout)
-                     (catch Object _ ::invalid-timeout))]
+                     (catch :all _ ::invalid-timeout))]
         (if (and (number? parsed) (pos? parsed)
                  (<= parsed Long/MAX_VALUE))
           {:timeout-ms (long parsed)}
@@ -310,12 +311,12 @@
   (str (stage-directory logs-root node) "/status.json"))
 
 (defn- clear-attempt-status! [logs-root node]
-  (try
+  (err/try*
     (let [path (attempt-status-path logs-root node)]
       (when (io/file-exists? path)
         (io/delete-file path))
       nil)
-    (catch Object error
+    (catch :all error
       (if (= :subpipeline_configuration_error (:category (ex-data error)))
         (assoc (ex-data error) :failure_reason (ex-message error))
         (status-contract-failure
@@ -325,7 +326,7 @@
   (let [path (attempt-status-path logs-root node)]
     (if-not (io/file-exists? path)
       {:present? false}
-      (try
+      (err/try*
         (let [value (json/read-json (io/slurp path))
               outcome (and (map? value)
                            (status/normalize-contract value :outcome))]
@@ -334,7 +335,7 @@
             {:present? true
              :failure (status-contract-failure
                         (str "Invalid status file '" path "'"))}))
-        (catch Object error
+        (catch :all error
           {:present? true
            :failure (status-contract-failure
                       (str "Malformed status file '" path "': " error))})))))
@@ -381,13 +382,13 @@
                               :cancellation_reason (fn [] @controller))
             deadline (+ started-at timeout-ms)
             task (core/future
-                   (try
+                   (err/try*
                      {:outcome (handler timed-node ctx graph logs-root)}
                      (catch Cancelled e
                        (if ((:cancelled? timed-node))
                          {:outcome {:status :cancelled :failure_reason "Pipeline cancelled"}}
                          {:error e}))
-                     (catch Object e {:error e})))
+                     (catch :all e {:error e})))
             pending ::pending]
         (loop []
       (when (pipeline-cancelled?)
@@ -490,9 +491,9 @@
                           (if-let [timeout-ms (:timeout-ms timeout-config)]
                             (execute-with-attempt-timeout handler handler-node ctx graph logs-root
                                                           options timeout-ms)
-                            (try
+                            (err/try*
                               {:outcome (handler handler-node ctx graph logs-root)}
-                              (catch Object e {:error e})))))
+                              (catch :all e {:error e})))))
             error (:error execution)
             handler-outcome (:outcome execution)
             outcome (cond
@@ -743,7 +744,7 @@
 
 (defn- run-child-pipeline! [child-graph child-registry child-logs child-context
                             cancelled? child-event retry-policy state]
-  (try
+  (err/try*
     (let [result
           (run-pipeline
             child-graph
@@ -755,7 +756,7 @@
               retry-policy (assoc :retry-policy retry-policy)))]
       (swap! state merge (child-outcome-status result) {:result result})
       result)
-    (catch Object e
+    (catch :all e
       (swap! state assoc
              :status :failed :outcome :fail
              :failure_reason (str e))
@@ -908,7 +909,7 @@
                                   (fn [branch-edge branch-ctx branch-graph branch-logs branch-cancelled?]
                                     (let [branch-threads (atom {})
                                           execution
-                                          (try
+                                          (err/try*
                                             {:result
                                              (execute-subgraph
                                                branch-edge branch-ctx branch-graph
@@ -918,13 +919,13 @@
                                                       :branch-cancelled? (fn [] (or (cancelled?)
                                                                                      (branch-cancelled?)))
                                                       :fidelity-threads branch-threads))}
-                                            (catch Object error {:error error}))]
+                                            (catch :all error {:error error}))]
                                       ;; A thrown branch error remains primary. Returned FAIL
                                       ;; outcomes retain their ordinary retry/routing semantics.
                                       (if-let [error (:error execution)]
                                         (do
-                                          (try (close-fidelity-threads! branch-threads)
-                                               (catch Object _ nil))
+                                          (err/try* (close-fidelity-threads! branch-threads)
+                                               (catch :all _ nil))
                                           (throw error))
                                         (do (close-fidelity-threads! branch-threads)
                                             (:result execution)))))))
@@ -1177,9 +1178,9 @@
     (try
       (doseq [[_ entry] @threads]
         (when-let [close-fn (:close entry)]
-          (try
+          (err/try*
             (close-fn)
-            (catch Object error
+            (catch :all error
               (when (nil? @first-error)
                 (reset! first-error error))))))
       (finally
@@ -1257,7 +1258,7 @@
             owns-threads? (nil? caller-threads)
             pending-restart (:attractor.engine/resume-restart options)]
        (let [execution
-             (try
+             (err/try*
                {:result
                 (if pending-restart
                   {:attractor.engine/restart true
@@ -1267,14 +1268,14 @@
                   (run-pipeline*
                     graph
                     (assoc segment-options :fidelity-threads threads)))}
-               (catch Object error
+               (catch :all error
                  {:error error}))]
          (if-let [error (:error execution)]
            (do
              (when owns-threads?
-               (try
+               (err/try*
                  (close-fidelity-threads! threads)
-                 (catch Object _ nil)))
+                 (catch :all _ nil)))
              (throw error))
            (let [result (:result execution)]
              (if (:attractor.engine/restart result)

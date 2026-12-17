@@ -4,7 +4,8 @@
             [clojure.string :as str]
             [hash :as hash]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (def root-plan-id "workflow://root")
 
@@ -17,11 +18,11 @@
 (declare canonical-tree-at)
 
 (defn- canonical-scalar [value path tree]
-  (try
+  (err/try*
     (when-not (= value (edn/read-string (pr-str value)))
       (not-serializable! path))
     tree
-    (catch Object _
+    (catch :all _
       (not-serializable! path))))
 
 (defn- canonical-sequence [tag value path]
@@ -464,7 +465,7 @@
     (throw (ex-info "Workflow manifest is missing"
                     {:category :workflow_snapshot_missing
                      :path manifest-path})))
-  (try
+  (err/try*
     (let [manifest (edn/read-string (io/slurp manifest-path))]
       (when-not (map? manifest)
         (snapshot-error! "Workflow manifest must contain an EDN map"
@@ -472,7 +473,7 @@
       manifest)
     (catch ExceptionInfo error
       (throw error))
-    (catch Object cause
+    (catch :all cause
       (snapshot-error! "Workflow manifest is not valid EDN"
                        {:path manifest-path :cause (str cause)}))))
 
@@ -498,9 +499,9 @@
                         {:category :workflow_snapshot_missing
                          :kind :source :path path})))
       (let [bytes
-            (try
+            (err/try*
               (io/slurp path)
-              (catch Object cause
+              (catch :all cause
                 (snapshot-error! "Workflow source cannot be read"
                                  {:kind :source :path path :cause (str cause)})))]
       (when-not (= (:source-sha256 source) (sha256-text bytes))
@@ -518,14 +519,14 @@
                           {:category :workflow_snapshot_missing
                            :kind :plan :path path})))
         (let [graph
-              (try
+              (err/try*
                 (let [bytes (io/slurp path)]
                   (when-not (= (:plan-sha256 plan) (sha256-text bytes))
                     (snapshot-error! "Workflow plan bytes do not match their address"
                                      {:kind :plan :path path
                                       :logical-id (:logical-id plan)}))
                   (decode-canonical-tree (edn/read-string bytes)))
-                (catch Object cause
+                (catch :all cause
                   (snapshot-error! "Workflow plan is not valid EDN"
                                    {:kind :plan :path path :cause (str cause)})))]
           (when-not (= (:plan-sha256 plan) (plan-fingerprint graph))
@@ -669,15 +670,15 @@
          :expected-sha256 expected
          :path selected-path}
         (let [resolved
-              (try
+              (err/try*
                 (os/canonical-path selected-path)
-                (catch Object _ nil))]
+                (catch :all _ nil))]
           (if (nil? resolved)
             (unreadable-drift record selected-path)
             (let [bytes
-                  (try
+                  (err/try*
                     {:value (io/slurp resolved)}
-                    (catch Object _ {:unreadable true}))]
+                    (catch :all _ {:unreadable true}))]
               (if (:unreadable bytes)
                 (unreadable-drift record resolved)
                 (let [actual (sha256-text (:value bytes))]
@@ -689,12 +690,12 @@
                      :path resolved}
                     (when override?
                       (let [recorded-resolved
-                            (try
+                            (err/try*
                               (when (and (string? recorded-path)
                                          (not (str/blank? recorded-path))
                                          (io/file-exists? recorded-path))
                                 (os/canonical-path recorded-path))
-                              (catch Object _ nil))]
+                              (catch :all _ nil))]
                         (when (not= recorded-resolved resolved)
                           {:logical-id logical-id
                            :state :relocated
@@ -730,11 +731,11 @@
   (if (io/file-exists? target)
     (verify-file-bytes! target bytes kind)
     (let [temp-path (str target ".tmp-" (uuid-text))]
-      (try
+      (err/try*
         (io/spit temp-path bytes)
         (os/rename temp-path target)
         target
-        (catch Object cause
+        (catch :all cause
           (when (io/file-exists? temp-path)
             (io/delete-file temp-path))
           (throw cause))))))

@@ -1,7 +1,8 @@
 (ns attractor.dotenv
   (:require [clojure.string :as str]
             [os :as os]
-            [io :as io]))
+            [io :as io]
+            [attractor.rt.error :as err]))
 
 ;; Split string once by separator
 (defn- split-once [s sep]
@@ -51,7 +52,7 @@
 (defn load-dotenv! [& [file-path override?]]
   (let [path (or file-path ".env")]
     (if (and (not (str/blank? path)) (os/stat path))
-      (try
+      (err/try*
         (let [content (io/slurp path)
               env-map (parse-dotenv content)]
           (doseq [[k v] env-map]
@@ -59,7 +60,7 @@
               (when (or override? (str/blank? existing))
                 (os/setenv k v))))
           env-map)
-        (catch Object e
+        (catch :all e
           (println (str "Warning: Failed to load " path ": " e))
           {}))
       {})))

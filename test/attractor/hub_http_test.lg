@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [attractor.hub :as hub] [attractor.hub-http :as http]
             [attractor.nrepl-hub :as nrepl] [attractor.handlers :as handlers]
-            [attractor.ids :as ids] [os :as os] [io :as io]))
+            [attractor.ids :as ids] [os :as os] [io :as io]
+            [attractor.rt.error :as err]))
 (defn request [h op fields] (deref (hub/request! h (merge {:id "test" :op op} fields)) 3000 {}))
 (defn start-hub [] (hub/start! {:workflow_registry_fn (fn [r] (handlers/make-handler-registry (:interviewer r) nil {}))}))
 (def dot "digraph Shared { start [shape=Mdiamond]; gate [shape=hexagon]; exit [shape=Msquare]; start -> gate; gate -> exit [label=\"[Y] Yes\"]; }")
@@ -97,7 +98,7 @@
             first-frame (first (:body reply))]
         (is (str/starts-with? first-frame "id: 0\n"))
         (reset! disconnected true)
-        (let [frames (try (vec (rest (:body reply))) (catch Object _ []))
+        (let [frames (err/try* (vec (rest (:body reply))) (catch :all _ []))
               failure (last frames)]
           (is (and (string? failure) (str/starts-with? failure "event: stream.error\n")))
           (is (not-any? #(str/starts-with? % "event: end\n") frames))

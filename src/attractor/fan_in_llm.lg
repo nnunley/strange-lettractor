@@ -3,7 +3,8 @@
             [clojure.core :as core]
             [math :as math]
             [attractor.llm :as llm]
-            [attractor.providers :as providers]))
+            [attractor.providers :as providers]
+            [attractor.rt.error :as err]))
 
 (def selection-schema
   {:type "object"
@@ -74,16 +75,16 @@
         scope (core/scope-open)
         primary (atom nil)
         signal {:aborted? (fn [] (or @stop (cancelled?)))}]
-    (try
+    (err/try*
       (operation signal)
-      (catch Object error
+      (catch :all error
         (reset! primary error)
         (throw error))
       (finally
         (reset! stop true)
-        (try
+        (err/try*
           (core/scope-close! scope 0)
-          (catch Object cleanup-error
+          (catch :all cleanup-error
             (when (nil? @primary)
               (throw cleanup-error))))))))
 
@@ -92,7 +93,7 @@
     (fn [{:keys [node prompt candidates cancelled?]}]
       (let [{:keys [model provider reasoning_effort]} (resolved-settings options node)
             predicate (or cancelled? (fn [] false))]
-        (try
+        (err/try*
           (let [result
                 (invoke-scoped
                   (fn [abort-signal]
@@ -116,7 +117,7 @@
                                :retryable false})))
             (normalize-selection (get (:output result) "candidate_index")
                                  candidates))
-          (catch Object error
+          (catch :all error
             (if (= :no-object-generated (:category (ex-data error)))
               (throw (configuration-error
                        "Fan-in LLM did not return a valid selection object"

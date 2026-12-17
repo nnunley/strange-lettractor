@@ -25,7 +25,8 @@
             [http :as http]
             [io :as io]
             [os :as os]
-            [json :as json]))
+            [json :as json]
+            [attractor.rt.error :as err]))
 
 (def manifest-file "mcp.edn")
 (def approvals-file-name "mcp-approvals.edn")
@@ -273,8 +274,8 @@
   manifest)
 
 (defn- parse-manifest! [text id manifest-path]
-  (let [manifest (try (edn/read-string text)
-                      (catch Object _
+  (let [manifest (err/try* (edn/read-string text)
+                      (catch :all _
                         (fail! :mcp-manifest-invalid {:server_id id :reason :manifest-not-edn
                                                      :path manifest-path})))]
     (validate-manifest! manifest id)
@@ -282,11 +283,11 @@
 
 (defn- read-or-nil [read-text path]
   (when read-text
-    (try (read-text path) (catch Object _ nil))))
+    (err/try* (read-text path) (catch :all _ nil))))
 
 (defn- present? [file-exists path]
-  (try (boolean (when file-exists (file-exists path)))
-       (catch Object _ true)))
+  (err/try* (boolean (when file-exists (file-exists path)))
+       (catch :all _ true)))
 
 (defn- manifest-info [root id read-text file-exists]
   (when (and (string? root) (not (str/blank? root)))
@@ -447,8 +448,8 @@
                    outcome)]
     (when-not (= 200 (:status response))
       (fail! :mcp-auth-failed {:reason :refresh-rejected :status (:status response)}))
-    (let [body (try (json/read-json (str (:body response)))
-                    (catch Object _
+    (let [body (err/try* (json/read-json (str (:body response)))
+                    (catch :all _
                       (fail! :mcp-auth-failed {:reason :refresh-malformed})))]
       (when-not (non-blank-string? (get body "access_token"))
         (fail! :mcp-auth-failed {:reason :refresh-without-token}))
@@ -463,9 +464,9 @@
   "Register caller-supplied public-client metadata using the bounded auth
    transport (15s default), preserving MCP failure categories."
   [transport registration-endpoint client-metadata]
-  (try
+  (err/try*
     (auth/register-public-client transport registration-endpoint client-metadata)
-    (catch Object error
+    (catch :all error
       (let [data (ex-data error)]
         (case (:category data)
           :auth-registration-conflict (throw error)
@@ -581,8 +582,8 @@
           (let [service-id (str "mcp:" (:id manifest))
                 host (auth/token-host (str (:token-endpoint manifest)))
                 store (:credential-store server-ctx)
-                stored (try ((:fetch store) {:host host :username service-id})
-                            (catch Object error
+                stored (err/try* ((:fetch store) {:host host :username service-id})
+                            (catch :all error
                               (fail! :auth-store-failed
                                      {:server_id (:id manifest)
                                       :reason :keychain-unavailable})))]
@@ -601,10 +602,10 @@
     (if (non-blank-string? (:client-id manifest))
       (:client-id manifest)
       (when (some? store)
-        (try ((:fetch store)
+        (err/try* ((:fetch store)
               (keychain-entry server-ctx
                               (auth/client-id-username (str "mcp:" (:id manifest)))))
-             (catch Object error
+             (catch :all error
                (fail! :auth-store-failed
                       {:server_id (:id manifest) :reason :keychain-unavailable})))))))
 
@@ -737,27 +738,27 @@
         refreshed-this-call (atom false)
         oauth-this-call (atom false)
         expected-token (:token @(:token-state server-ctx))
-        outcome (try
+        outcome (err/try*
                   (let [freshness (ensure-fresh-token! server-ctx)]
                     (assoc
-                      (try
+                      (err/try*
                         {:status :ok
                          :response (mcp-client/session-request!
                                      (:handle server-ctx) method params)}
-                        (catch Object error
+                        (catch :all error
                           (cond
                             (refreshable? server-ctx error)
-                            (try
+                            (err/try*
                               (try-refresh server-ctx)
                               (reset! refreshed-this-call true)
                               {:status :ok
                                :response (mcp-client/session-request!
                                            (:handle server-ctx) method params)}
-                              (catch Object refresh-error
+                              (catch :all refresh-error
                                 {:status :error :error refresh-error}))
 
                             (oauth-capable? server-ctx error)
-                            (try
+                            (err/try*
                               (let [handoff (run-oauth-handoff! server-ctx expected-token)]
                                 (reset! refreshed-this-call true)
                                 (reset! oauth-this-call true)
@@ -765,13 +766,13 @@
                                  :response (mcp-client/session-request!
                                              (:handle server-ctx) method params)
                                  :oauth-evidence (:flow-evidence handoff)})
-                              (catch Object oauth-error
+                              (catch :all oauth-error
                                 {:status :error :error oauth-error}))
 
                             :else
                             {:status :error :error error})))
                       :freshness freshness))
-                  (catch Object error
+                  (catch :all error
                     {:status :error :error error :freshness {:reused false}}))
         received-at (System/currentTimeMillis)
         base {:request-id request-id
@@ -825,8 +826,8 @@
    instead of degrading silently into re-handoff loops."
   (let [service-id (str "mcp:" server-id)
         host (auth/token-host (str (:token-endpoint manifest)))]
-    (try ((:fetch store) {:host host :username service-id})
-         (catch Object error
+    (err/try* ((:fetch store) {:host host :username service-id})
+         (catch :all error
            (fail! :auth-store-failed {:server_id server-id :reason :keychain-unavailable})))))
 
 (defn- admit-one-server [session resolved token-reader transport oauth-authorizer credential-store & [staged-registry]]
@@ -874,12 +875,12 @@
       (let [aborted? (fn [] (boolean (:abort_signaled @session)))
             timeout-ms (get-in manifest [:limits :timeout-ms])
             handle (if stdio?
-                     (try
+                     (err/try*
                        (mcp-client/open-session
                          {:command (:command manifest)
                           :timeout-ms timeout-ms
                           :aborted? aborted?})
-                       (catch Object error
+                       (catch :all error
                          (fail! :mcp-unavailable {:server_id server-id
                                                  :reason :spawn-failed
                                                  :cause (ex-message error)})))
@@ -891,7 +892,7 @@
                          :headers (if (str/blank? (str token))
                                      {}
                                      (auth-headers token))}))]
-        (try
+        (err/try*
           (let [server-ctx {:manifest manifest
                         :manifest-digest (:manifest-digest resolved)
                         :token-state (atom {:token token :expires-at-ms nil :origin origin})
@@ -963,8 +964,8 @@
                     :token-source (:token-env manifest)
                     :redacted true
                     :approvals-used (:approval resolved)}})
-          (catch Object error
-            (try (mcp-client/close-session! handle) (catch Object _ nil))
+          (catch :all error
+            (err/try* (mcp-client/close-session! handle) (catch :all _ nil))
             (throw error)))))))
 
 (defn- require-write-approval! [resolved approvals]
@@ -1024,7 +1025,7 @@
           authorized (mapv #(require-write-approval! % write-approvals) resolved)
           registry (get-in @session [:provider_profile :tool_registry])
           original (when registry @registry) staged (when registry (atom original)) acquired (atom [])]
-      (try
+      (err/try*
         (doseq [server authorized]
           (swap! acquired conj (admit-one-server session server token-reader transport oauth-authorizer credential-store staged)))
         (let [admitted @acquired config-digest (mcp-config-digest (map :evidence admitted))
@@ -1048,9 +1049,9 @@
                                    (fn [] (mcp-client/close-session! handle)))) admitted))))))))
             (finally (when lock (reset! lock false))))
           {:servers (mapv :evidence admitted) :config-digest config-digest})
-        (catch Object error
+        (catch :all error
           (doseq [entry @acquired]
-            (try (mcp-client/close-session! (:handle (:server-ctx entry))) (catch Object _ nil)))
+            (err/try* (mcp-client/close-session! (:handle (:server-ctx entry))) (catch :all _ nil)))
           (throw error))))))
 
 ;; ---------------------------------------------------------------------------

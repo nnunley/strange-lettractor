@@ -8,7 +8,8 @@
             [os :as os]
             [json :as json]
             [attractor.providers :as providers]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- temp-file [label text]
   (let [path (str (str/replace (os/temp-dir) #"/+$" "") "/attractor-providers-" label "-"
@@ -17,10 +18,10 @@
     path))
 
 (defn- category-of [f]
-  (try (f) nil (catch Object e (:category (ex-data e)))))
+  (err/try* (f) nil (catch :all e (:category (ex-data e)))))
 
 (defn- message-of [f]
-  (try (f) nil (catch Object e (ex-message e))))
+  (err/try* (f) nil (catch :all e (ex-message e))))
 
 (deftest built-ins-cover-the-four-protocols
   (is (= ["anthropic" "gemini" "openai" "openai-compat"] (sort (keys providers/built-in))))

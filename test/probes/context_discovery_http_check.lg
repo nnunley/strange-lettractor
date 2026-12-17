@@ -2,7 +2,8 @@
   (:require [attractor.context-discovery :as capacity] [attractor.execution :as execution]
             [attractor.http-fixture :refer [run-fixture quote-shell]]
             [http :as http] [os :as os] [io :as io] [clojure.string :as str]
-            [clojure.core :as core] [clojure.test :refer [deftest is]] [harness.tests :as tests]))
+            [clojure.core :as core] [clojure.test :refer [deftest is]] [harness.tests :as tests]
+            [attractor.rt.error :as err]))
 
 (deftest native-discovery-refresh-validation-and-cleanup
   (run-fixture
@@ -11,8 +12,8 @@
             raw (capacity/call! #(http/request {:url (str base "/normal/v1/models")}) {})
             first-result (capacity/discover! opts)]
         (is (= 200 (:status raw)) (pr-str raw))
-        (let [empty-headers (capacity/call! #(try (http/request {:method :get :url (str base "/normal/v1/models") :headers {}})
-                                                   (catch Object e {:error (str e)})) {})]
+        (let [empty-headers (capacity/call! #(err/try* (http/request {:method :get :url (str base "/normal/v1/models") :headers {}})
+                                                   (catch :all e {:error (str e)})) {})]
           (is (= 200 (:status empty-headers)) (pr-str empty-headers)))
         (is (= 200 (:status (http/get (str base "/normal/v1/models") {:headers {}}))))
         (is (= 200 (:status (http/post (str base "/normal/v1/models") "" {:headers {}}))))
@@ -80,12 +81,12 @@
             (run-held-body
               (fn [base]
                 (capacity/call!
-                  #(try
+                  #(err/try*
                      (let [response (http/request {:url base :as :stream})]
                        (deliver headers (:status response))
                        (try (io/slurp (:body response))
                             (finally (io/close (:body response)))))
-                     (catch Object _ {:status :unavailable :reason :http-error}))
+                     (catch :all _ {:status :unavailable :reason :http-error}))
                   {:timeout_ms 200})))]
         (is (= 200 (deref headers 1 nil)) "Headers arrived before the body stalled")
         (is (= :timeout (:reason result)))

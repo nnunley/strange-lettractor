@@ -1,5 +1,5 @@
 (ns attractor.pattern-properties-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (deftest property-names-validate-keys-independently-of-values
   (let [schema {:propertyNames {:pattern "^[a-z]+$" :minLength 2}}]
@@ -47,8 +47,8 @@
                            :tool_calls [] :finish_reason :stop :usage {}}) nil)
         client (llm/make-client {:providers {"fixture" adapter}})]
     (is (= :no-object-generated
-           (try (llm/generate-object "fixture/model" "age"
+           (err/try* (llm/generate-object "fixture/model" "age"
                   {:type "object" :patternProperties {"^I_" {:type "integer"}}}
                   {:client client})
                 :unexpected-success
-                (catch Object e (:category (ex-data e))))))))
+                (catch :all e (:category (ex-data e))))))))

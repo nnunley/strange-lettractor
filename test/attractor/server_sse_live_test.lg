@@ -1,7 +1,8 @@
 (ns attractor.server-sse-live-test
   (:require [clojure.test :refer [deftest is]] [clojure.core :as core] [clojure.string :as str]
             [io :as io] [os :as os] [http :as http] [json :as json]
-            [attractor.server :as server] [attractor.handlers :as handlers]))
+            [attractor.server :as server] [attractor.handlers :as handlers]
+            [attractor.rt.error :as err]))
 
 ;; SCN-SSE-LIVE COMPLETE
 ;; A client attached to /events before completion receives later ordered
@@ -36,7 +37,7 @@
                       (handlers/register-handler! registry "codergen"
                         (fn [_ _ _ _] (deliver entered true) (deref release 5000 nil) {:status :success}))
                       registry))]
-      (let [serving (core/future (try (http/serve server/app-handler (str "127.0.0.1:" port)) (catch Object _ nil)))]
+      (let [serving (core/future (err/try* (http/serve server/app-handler (str "127.0.0.1:" port)) (catch :all _ nil)))]
         (core/sleep 150)
         (let [started (json/read-json (:body (http/request {:method :post :url (str base "/pipelines") :body dot})))
               id (get started "id")]

@@ -4,7 +4,8 @@
             [attractor.nrepl-client :as client] [attractor.console.session :as console]
             [attractor.hub-http :as hub-http] [json :as json]
             [clojure.string :as str] [os :as os] [io :as io] [attractor.ids :as ids]
-            [attractor.execution :as execution] [attractor.profiles :as profiles]))
+            [attractor.execution :as execution] [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 (defn ensure! [v message] (when-not v (throw (ex-info message {}))))
 (defn quote-shell [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
 (defn request [conn data]
@@ -33,8 +34,8 @@
       (let [embedded (server/start! h {})]
         (try
           (ensure! (= :stop-rejected
-                      (try (client/stop-host! (:address embedded)) nil
-                           (catch Object e (:category (ex-data e)))))
+                      (err/try* (client/stop-host! (:address embedded)) nil
+                           (catch :all e (:category (ex-data e)))))
                    "Embedded adapter unexpectedly allowed host stop")
           (ensure! (not (realized? (:stop_requested embedded))) "Rejected stop signaled the host")
           (finally (server/close! embedded))))

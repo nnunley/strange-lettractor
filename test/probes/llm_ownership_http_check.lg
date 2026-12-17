@@ -2,7 +2,8 @@
   (:require [attractor.llm :as llm] [attractor.http-fixture :as fixture]
             [http :as http] [json :as json]
             [clojure.test :refer [deftest is]] [clojure.core :as core]
-            [harness.tests :as tests]))
+            [harness.tests :as tests]
+            [attractor.rt.error :as err]))
 
 (defn wait-for [f predicate milliseconds]
   (let [deadline (+ (System/currentTimeMillis) milliseconds)]
@@ -36,12 +37,12 @@
                                  :total {:timeout 0.3}
                                  :per-step {:timeout {:per_step 0.3}}))
                 job (core/future
-                      (try
+                      (err/try*
                         (if stream?
                           (doall (:events (llm/stream "fixture" "hello" options)))
                           (llm/generate "fixture" "hello" options))
                         :unexpected-success
-                        (catch Object error {:category (:category (ex-data error)) :message (str error)})))]
+                        (catch :all error {:category (:category (ex-data error)) :message (str error)})))]
             (try
               (is (= (inc before) (wait-for accepted #(= (inc before) %) 1000))
                   (str "Server received request: " stream? " " mode))
@@ -85,14 +86,14 @@
                 partial (atom nil)
                 job (core/future
                       (with-redefs [io/close (fn [body] (swap! closed inc) (original-close body))]
-                        (try
+                        (err/try*
                           (if stream?
                             (let [result (llm/stream "fixture" "hello" options)]
                               (try (doall (:events result))
                                    (finally (reset! partial ((:partial_response result))))))
                             (llm/generate "fixture" "hello" options))
                           :unexpected-success
-                          (catch Object error {:category (:category (ex-data error)) :message (str error)}))))]
+                          (catch :all error {:category (:category (ex-data error)) :message (str error)}))))]
             (try
               (is (= (inc before) (wait-for held #(= (inc before) %) 1000))
                   (str "Server started the held body: " stream? " " mode))

@@ -1,10 +1,11 @@
 ;; SCN-CAL-TURN-OWNERSHIP: stale invocations cannot mutate their successors.
 (ns attractor.turn-ownership-test
   (:require [clojure.test :refer [deftest is]] [clojure.core :as core]
-            [attractor.agent :as agent] [attractor.execution :as execution]))
+            [attractor.agent :as agent] [attractor.execution :as execution]
+            [attractor.rt.error :as err]))
 
 (defn caught [operation]
-  (try {:value (operation)} (catch Object error {:error (ex-data error)})))
+  (err/try* {:value (operation)} (catch :all error {:error (ex-data error)})))
 
 (deftest stale-completed-turn-cancellation-cannot-abort-its-successor
  (doseq [direct? [false true]]

@@ -16,7 +16,8 @@
             [net :as net]
             [io :as io]
             [os :as os]
-            [attractor.context-discovery :as capacity]))
+            [attractor.context-discovery :as capacity]
+            [attractor.rt.error :as err]))
 
 (def default-timeout-ms 15000)
 (def keychain-service-namespace "dev.attractor.oauth")
@@ -64,11 +65,11 @@
   (hash/sha256 (str (random-uuid) (random-uuid))))
 
 (defn- openssl-version-ok? [command]
-  (try
+  (err/try*
     (= 0 (:exit (capacity/call!
                   (fn [] (os/sh command "version"))
                   {:timeout_ms 10000})))
-    (catch Object _ false)))
+    (catch :all _ false)))
 
 (defn openssl-available? []
   "True when an openssl binary answers --version within budget."
@@ -83,8 +84,8 @@
                                     (let [process (os/with-stdin
                                                     (apply os/exec (conj command "dgst" "-sha256" "-binary"))
                                                     verifier)]
-                                      (try (.Output process)
-                                           (catch Object _ :failed))))
+                                      (err/try* (.Output process)
+                                           (catch :all _ :failed))))
                                   {:timeout_ms 15000})]
                     (if (and (map? outcome) (= :unavailable (:status outcome)))
                       :failed
@@ -104,12 +105,12 @@
    for tests; the default runs the real pipeline."
   [verifier & [run-openssl]]
   (let [digest-string (if (some? run-openssl)
-                        (try (run-openssl verifier)
-                             (catch Object _
+                        (err/try* (run-openssl verifier)
+                             (catch :all _
                                (fail! :auth-pkce-unavailable {:reason :challenge-failed})))
                         (openssl-pipeline verifier))
-        standard (try (base64-encode digest-string)
-                      (catch Object _
+        standard (err/try* (base64-encode digest-string)
+                      (catch :all _
                         (fail! :auth-pkce-unavailable {:reason :base64-failed})))]
     (-> standard
         (str/replace "+" "-")
@@ -146,10 +147,10 @@
 (defn- default-run-command [argv stdin-text]
   (let [command (apply os/exec argv)
         fed (os/with-stdin command (str stdin-text))]
-    (try
+    (err/try*
       (let [output (.Output fed)]
         {:exit 0 :out (str output) :err ""})
-      (catch Object error
+      (catch :all error
         {:exit 1 :out "" :err (ex-message error)}))))
 
 (defn osxkeychain-store
@@ -159,7 +160,7 @@
   [& [opts]]
   (let [run-command (or (:run-command opts) default-run-command)
         invoke (fn [verb entry]
-                 (try
+                 (err/try*
                    (run-command ["git" "credential-osxkeychain" verb]
                                 (str "protocol=https\n"
                                      "host=" (:host entry) "\n"
@@ -167,7 +168,7 @@
                                      (when (:secret entry)
                                        (str "password=" (:secret entry) "\n"))
                                      "\n"))
-                   (catch Object error
+                   (catch :all error
                      {:exit 1 :out "" :err (ex-message error)})))]
     {:store (fn [{:keys [host username secret]}]
               (let [result (invoke "store" {:host host :username username :secret secret})]
@@ -199,16 +200,16 @@
       (if-not (str/blank? from-env)
         from-env
         (when (and (some? store) (non-blank-string? token-host))
-          (try ((:fetch store) {:host token-host :username service-id})
-               (catch Object _ nil)))))))
+          (err/try* ((:fetch store) {:host token-host :username service-id})
+               (catch :all _ nil)))))))
 
 (defn auth-status
   "Presence probe without values: is a refresh token stored for this
    service identity? Returns {:refresh-present bool}."
   [store service-id token-host]
   {:refresh-present
-   (boolean (try (some? ((:fetch store) {:host token-host :username service-id}))
-                 (catch Object _ false)))})
+   (boolean (err/try* (some? ((:fetch store) {:host token-host :username service-id}))
+                 (catch :all _ false)))})
 
 ;; ---------------------------------------------------------------------------
 ;; Discovery (RFC 9728 + RFC 8414) and dynamic registration (RFC 7591).
@@ -240,8 +241,8 @@
                     :url well-known
                     :headers {"accept" "application/json"}}
                    (:timeout-ms opts))
-        body (try (json/read-json (str (:body response)))
-                  (catch Object _
+        body (err/try* (json/read-json (str (:body response)))
+                  (catch :all _
                     (fail! :auth-discovery-failed {:reason :metadata-not-json})))]
     (when-not (map? body)
       (fail! :auth-discovery-failed {:reason :metadata-not-an-object}))
@@ -264,16 +265,16 @@
     (loop [remaining candidates]
       (if (empty? remaining)
         (fail! :auth-discovery-failed {:reason :server-metadata-not-found})
-        (let [response (try
+        (let [response (err/try*
                          (bounded-call
                            transport
                            {:method :get :url (first remaining)
                             :headers {"accept" "application/json"}}
                            (:timeout-ms opts))
-                         (catch Object _ nil))
+                         (catch :all _ nil))
               body (when (and (some? response) (= 200 (:status response)))
-                     (try (json/read-json (str (:body response)))
-                          (catch Object _ nil)))]
+                     (err/try* (json/read-json (str (:body response)))
+                          (catch :all _ nil)))]
           (if (map? body)
             body
             (recur (rest remaining))))))))
@@ -339,8 +340,8 @@
     (when-not (contains? #{200 201} (:status response))
       (fail! :auth-registration-failed {:reason :registration-rejected
                                         :status (:status response)}))
-    (let [body (try (json/read-json (str (:body response)))
-                    (catch Object _
+    (let [body (err/try* (json/read-json (str (:body response)))
+                    (catch :all _
                       (fail! :auth-registration-failed {:reason :registration-malformed})))]
       (when-not (map? body)
         (fail! :auth-registration-failed {:reason :registration-not-an-object}))
@@ -380,8 +381,8 @@
                               "accept" "application/json"}
                     :body form}
                    (:timeout-ms opts))
-        body (try (json/read-json (str (:body response)))
-                  (catch Object _
+        body (err/try* (json/read-json (str (:body response)))
+                  (catch :all _
                     (fail! :auth-exchange-failed {:reason :exchange-malformed})))]
     (when-not (map? body)
       (fail! :auth-exchange-failed {:reason :exchange-not-an-object}))
@@ -425,8 +426,8 @@
 
 (defn- read-request-text [connection max-bytes]
   (loop [chunks [] total 0]
-    (let [piece (try (net/read! connection (min 4096 (- max-bytes total)))
-                     (catch Object _ nil))]
+    (let [piece (err/try* (net/read! connection (min 4096 (- max-bytes total)))
+                     (catch :all _ nil))]
       (if (nil? piece)
         (str/join "" chunks)
         (let [text (buffer-text piece)
@@ -445,8 +446,8 @@
                       "Content-Type: text/plain\r\n"
                       "Content-Length: " (count (bytes body)) "\r\n"
                       "Connection: close\r\n\r\n" body)]
-    (try (net/write! connection response) (catch Object _ nil))
-    (try (net/close! connection) (catch Object _ nil))
+    (err/try* (net/write! connection response) (catch :all _ nil))
+    (err/try* (net/close! connection) (catch :all _ nil))
     nil))
 
 (defn- handle-one-redirect! [state-atom connection expected-state path]
@@ -501,16 +502,16 @@
                           :captured nil :captured-count 0
                           :closed false})]
     (core/future
-      (try
+      (err/try*
         (loop []
           (let [state @state-atom
                 live? (and (not (:closed state))
                            (< (:requests state) (or (:max-requests options) 32))
                            (nil? (:captured state)))]
             (if live?
-              (do (let [connection (try (net/accept listener) (catch Object _ nil))]
+              (do (let [connection (err/try* (net/accept listener) (catch :all _ nil))]
                     (when (some? connection)
-                      (try
+                      (err/try*
                         (let [outcome (capacity/call!
                                         (fn []
                                           (handle-one-redirect! state-atom connection expected-state
@@ -518,19 +519,19 @@
                                           :done)
                                         {:timeout_ms 30000})]
                           (when (and (map? outcome) (= :unavailable (:status outcome)))
-                            (try (net/close! connection) (catch Object _ nil))))
-                        (catch Object _ nil))))
+                            (err/try* (net/close! connection) (catch :all _ nil))))
+                        (catch :all _ nil))))
                   (recur))
               nil)))
-        (catch Object _ nil)
-        (finally (try (net/close! listener) (catch Object _ nil)))))
+        (catch :all _ nil)
+        (finally (err/try* (net/close! listener) (catch :all _ nil)))))
     {:server listener :port port :state-atom state-atom}))
 
 (defn close-code-listener!
   "Idempotent listener teardown."
   [server]
-  (try (swap! (:state-atom server) assoc :closed true) (catch Object _ nil))
-  (try (net/close! (:server server)) (catch Object _ nil))
+  (err/try* (swap! (:state-atom server) assoc :closed true) (catch :all _ nil))
+  (err/try* (net/close! (:server server)) (catch :all _ nil))
   nil)
 
 (defn await-code!
@@ -655,8 +656,8 @@
                                                  (or (:client-secret options)
                                                      (:client-secret descriptor)))))
                 _ (when-let [validate (:validate-tokens options)]
-                    (let [accepted? (try (validate tokens)
-                                         (catch Object _
+                    (let [accepted? (err/try* (validate tokens)
+                                         (catch :all _
                                            (fail! :auth-validation-failed
                                                   {:reason :token-validation-rejected})))]
                       (when (= false accepted?)

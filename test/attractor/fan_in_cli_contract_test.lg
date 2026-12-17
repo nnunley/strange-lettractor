@@ -5,7 +5,8 @@
             [attractor.cli :as cli]
             [attractor.pipeline :as pipeline]
             [attractor.fan-in-llm :as ranker]
-            [attractor.context :as context]))
+            [attractor.context :as context]
+            [attractor.rt.error :as err]))
 
 (def cli-dot "digraph CLI { start [shape=Mdiamond] exit [shape=Msquare] start -> exit }")
 
@@ -66,8 +67,8 @@
             [[cli/cmd-run [dot-path "--mock" "--model" "live/model"]]
              [cli/cmd-resume ["--checkpoint" checkpoint "--mock"
                               "--model" "live/model"]]]]
-      (let [error (try (exercise-cli command args) nil
-                       (catch Object error error))]
+      (let [error (err/try* (exercise-cli command args) nil
+                       (catch :all error error))]
         (is (some? error))
         (is (= :configuration_error (:category (ex-data error))))
         (is (= false (:retryable (ex-data error))))))))

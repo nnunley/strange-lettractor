@@ -7,7 +7,8 @@
             [attractor.workflow :as workflow]
             [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [clojure.walk :as walk]
-            [hash :as hash] [io :as io] [os :as os] [json :as json]))
+            [hash :as hash] [io :as io] [os :as os] [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn- fail! [message & [data]]
   (throw (ex-info message (merge {:category :co-learning-invalid} data))))
@@ -292,13 +293,13 @@
 
 (defn make-handler []
   (fn [node _context _graph _logs-root]
-    (try
+    (err/try*
       (let [path (get-in node [:attrs :co_learning.config])
             _ (ensure! (and (string? path) (seq path)) "co_learning.config is required")
             state (run! (read! path) {:cancelled? (:cancelled? node)})]
         {:status :success :notes "Co-learning completed"
          :context_updates {"co_learning.checkpoint" (:active_checkpoint state)
                            "co_learning.iterations" (:iteration state)}})
-      (catch Object e
+      (catch :all e
         {:status (if (= :cancelled (:category (ex-data e))) :cancelled :fail)
          :failure_reason (str e)}))))
