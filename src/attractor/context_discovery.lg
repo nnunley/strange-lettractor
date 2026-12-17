@@ -1,7 +1,7 @@
 (ns attractor.context-discovery
   (:require [clojure.core :as core]
             [clojure.string :as str]
-            [http :as http]
+            [attractor.rt.http :as rhttp]
             [attractor.rt.json :as rjson]
             [attractor.rt.io :as rio]
             [attractor.rt.error :as err]
@@ -93,7 +93,7 @@
 
 (defn- get-json [url headers]
   (err/try*
-    (let [resp (http/request {:method :get :url url :headers headers})]
+    (let [resp (rhttp/request {:method :get :url url :headers headers})]
       (if (= 200 (:status resp))
         (err/try* {:body (rjson/read (str (:body resp)))}
              (catch :all _ {:reason :invalid-json}))
@@ -144,7 +144,7 @@
       (unsafe-url? base)
       {:status :unavailable :reason :configuration}
 
-      (not (true? (:scope-cancellation (meta #'http/request))))
+      (not (true? (:scope-cancellation (meta #'rhttp/request))))
       {:status :unavailable :reason :runtime-prerequisite}
 
       :else

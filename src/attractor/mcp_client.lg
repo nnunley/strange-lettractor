@@ -20,7 +20,7 @@
             [attractor.llm :as llm]
             [clojure.core :as core]
             [clojure.string :as str]
-            [http :as http]
+            [attractor.rt.http :as rhttp]
             [attractor.rt.json :as rjson]
             [attractor.rt.error :as err]
             [attractor.rt.wait :as wait]
@@ -222,7 +222,7 @@
       (parse-rpc-text body))))
 
 (defn- bounded-post [handle url headers body-text]
-  (let [transport (or (:transport @handle) http/request)
+  (let [transport (or (:transport @handle) rhttp/request)
         outcome (capacity/call!
                   (fn [] (transport {:method :post :url url
                                      :headers headers :body body-text}))
@@ -371,7 +371,7 @@
 
           (and (= :legacy (:mode state)) (not (str/blank? (str (:session-id state)))))
           (err/try*
-            (let [transport (or (:transport state) http/request)]
+            (let [transport (or (:transport state) rhttp/request)]
               ;; Cleanup gets its own budget; an already-aborted request must
               ;; not skip the DELETE or make teardown unbounded.
               (capacity/call!

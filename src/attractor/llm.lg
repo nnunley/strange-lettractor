@@ -5,7 +5,6 @@
             [attractor.rt.env :as env]
             [attractor.rt.json :as rjson]
             [attractor.rt.math :as rmath]
-            [http :as http]
             [attractor.rt.http :as rhttp]
             [attractor.context-discovery :as capacity]
             [attractor.models :as models]
@@ -271,7 +270,7 @@
                          {"Content-Type" "application/json"})
                        (providers/auth-headers p key protocol))]
     (err/try*
-      (let [resp (http/request {:method :get :url url :headers headers})
+      (let [resp (rhttp/request {:method :get :url url :headers headers})
             status (:status resp)
             body-str (str (:body resp))]
         (if (= status 200)
@@ -1295,7 +1294,7 @@
 (defn openai-compatible-complete [request & [api-key base-url]]
   (let [{:keys [provider url headers payload]}
         (openai-compatible-request-data request api-key base-url)
-        transport (or (:transport request) http/request)
+        transport (or (:transport request) rhttp/request)
         resp (invoke-transport transport
                (transport-request-options
                  request
@@ -1410,7 +1409,7 @@
 
 (defn openai-complete [request & [api-key base-url]]
   (let [{:keys [url headers payload]} (openai-request-data request api-key base-url)
-        transport (or (:transport request) http/request)
+        transport (or (:transport request) rhttp/request)
         resp (invoke-transport transport
                (transport-request-options
                  request
@@ -1638,7 +1637,7 @@
   (let [{:keys [url headers payload]}
         (anthropic-request-data request api-key base-url)]
     (err/try*
-        (let [transport (or (:transport request) http/request)
+        (let [transport (or (:transport request) rhttp/request)
               resp (invoke-transport transport
                      (transport-request-options
                        request
@@ -1891,7 +1890,7 @@
   (let [{:keys [url headers payload]}
         (gemini-request-data request api-key base-url)]
     (err/try*
-        (let [transport (or (:transport request) http/request)
+        (let [transport (or (:transport request) rhttp/request)
               resp (invoke-transport transport
                      (transport-request-options
                        request
@@ -2227,7 +2226,7 @@
 
 (defn openai-stream [request & [api-key base-url]]
   (let [{:keys [url headers payload]} (openai-request-data request api-key base-url)
-        transport (or (:transport request) http/request)
+        transport (or (:transport request) rhttp/request)
         resp (invoke-transport transport
                (transport-request-options
                  request
@@ -2393,7 +2392,7 @@
 (defn openai-compatible-stream [request & [api-key base-url]]
   (let [{:keys [provider url headers payload]}
         (openai-compatible-request-data request api-key base-url)
-        transport (or (:transport request) http/request)
+        transport (or (:transport request) rhttp/request)
         stream-payload (assoc payload
                               :stream true
                               :stream_options
@@ -2531,7 +2530,7 @@
 (defn anthropic-stream [request & [api-key base-url]]
   (let [{:keys [url headers payload]}
         (anthropic-request-data request api-key base-url)
-        transport (or (:transport request) http/request)
+        transport (or (:transport request) rhttp/request)
         resp (invoke-transport transport
                (transport-request-options
                  request
@@ -2664,7 +2663,7 @@
 (defn gemini-stream [request & [api-key base-url]]
   (let [{:keys [url headers payload]}
         (gemini-request-data request api-key base-url)
-        transport (or (:transport request) http/request)
+        transport (or (:transport request) rhttp/request)
         resp (invoke-transport transport
                (transport-request-options
                  request
