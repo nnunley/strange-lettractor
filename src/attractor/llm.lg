@@ -71,7 +71,12 @@
                           (str/includes? (str/lower-case message) "cancelled")
                           {:category :abort :retryable false}
                           :else {:category :network :retryable true})
-                        :cause e))))))
+                        ;; A front-typed error wraps the native one; keep the
+                        ;; native error as the cause, as before the front.
+                        :cause (if (and (contains? http-failure-classes (:category data))
+                                        (some? (ex-cause e)))
+                                 (ex-cause e)
+                                 e)))))))
 
 (defn- invoke-transport
   "Call the HTTP transport, normalizing raw failures with transport-failure."

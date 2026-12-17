@@ -60,6 +60,10 @@
 (deftest rt-http-typed-failures-classify-on-category
   (doseq [[message expected] (take 5 raw-cases)]
     (testing message
-      (let [typed (rhttp/typed-error (Exception. message))]
+      (let [native (Exception. message)
+            typed (rhttp/typed-error native)
+            out (llm/transport-failure typed)]
         (is (some? (:category (ex-data typed))))
-        (is (= [message expected true] (outcome typed)))))))
+        (is (= (dissoc (ex-data (llm/transport-failure native)) :cause) (dissoc (ex-data out) :cause)))
+        (is (= [message expected] [(ex-message out) (dissoc (ex-data out) :cause)]))
+        (is (identical? native (:cause (ex-data out))) "the cause is the native error, as before")))))
