@@ -3,7 +3,8 @@
             [os :as os] [io :as io]
             [attractor.llm :as llm]
             [attractor.profiles :as profiles]
-            [attractor.providers :as providers]))
+            [attractor.providers :as providers]
+            [attractor.rt.error :as err]))
 
 (defn profile-for [protocol provider model]
   ;; Transport aliases must not silently substitute the generic tool profile.
@@ -46,8 +47,8 @@
           parent (when (and slash (> slash 0)) (subs resolved 0 slash))
           leaf (when slash (subs resolved (inc slash)))]
       (when (and (seq parent) (seq leaf) (not (contains? #{"." ".."} leaf)))
-        (try (str (os/canonical-path parent) "/" leaf)
-             (catch Object _ nil))))))
+        (err/try* (str (os/canonical-path parent) "/" leaf)
+             (catch :all _ nil))))))
 
 (defn- tool-results [history]
   (mapcat :results (filter #(= :tool_results (:type %)) history)))
@@ -181,12 +182,12 @@
 (defn- subagent-attempt-evidence [{:keys [dir history events session]} spawn wait-call]
   (let [results (tool-results history)
         spawn-result (some #(when (= (:id spawn) (:tool_call_id %)) %) results)
-        spawn-value (try (edn/read-string (str (:content spawn-result)))
-                         (catch Object _ nil))
+        spawn-value (err/try* (edn/read-string (str (:content spawn-result)))
+                         (catch :all _ nil))
         agent-id (:agent_id spawn-value)
         wait-result (some #(when (= (:id wait-call) (:tool_call_id %)) %) results)
-        wait-value (try (edn/read-string (str (:content wait-result)))
-                        (catch Object _ nil))
+        wait-value (err/try* (edn/read-string (str (:content wait-result)))
+                        (catch :all _ nil))
         forwarded (filter #(= :subagent_event (:type %)) events)
         handle (get-in @session [:subagents agent-id])
         child-history (when-let [child (:session handle)] (:history @child))

@@ -7,7 +7,8 @@
             [attractor.context :as context]
             [attractor.handlers :as handlers]
             [attractor.pipeline :as pipeline]
-            [attractor.workflow :as workflow]))
+            [attractor.workflow :as workflow]
+            [attractor.rt.error :as err]))
 
 ;; SCN-PINNED-RECOVERY COMPLETE
 
@@ -488,8 +489,8 @@
                                    (real-slurp path)
                                    "{:changed true}")
                                  (real-slurp path)))]
-                 (try (workflow/publish! bundle root)
-                      (catch Object error :reread-failed)))]
+                 (err/try* (workflow/publish! bundle root)
+                      (catch :all error :reread-failed)))]
     (is (= manifest-path result))
     (is (= 1 @reads))))
 

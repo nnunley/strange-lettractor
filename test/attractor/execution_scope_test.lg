@@ -1,7 +1,8 @@
 (ns attractor.execution-scope-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.core :as core] [clojure.string :as str]
-            [attractor.execution :as execution] [io :as io] [os :as os]))
+            [attractor.execution :as execution] [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn await-start [root name]
   (loop [remaining 300]
@@ -60,8 +61,8 @@
         (is (= 130 (:exit_code (deref task 500 :unfinished))))
         (doseq [env [parent child nested]]
           (is (= :execution-environment-closed
-                 (try ((:fork_scope env)) nil
-                      (catch Object error (:category (ex-data error))))))
+                 (err/try* ((:fork_scope env)) nil
+                      (catch :all error (:category (ex-data error))))))
           (is (true? (:cancelled ((:exec_command env) "printf late > late" 1000 nil nil)))))
         (is (nil? (os/stat (str root "/late"))))))))
 
@@ -72,8 +73,8 @@
             forks (mapv (fn [_]
                           (core/future
                             @gate
-                            (try ((:fork_scope parent))
-                                 (catch Object error (:category (ex-data error))))))
+                            (err/try* ((:fork_scope parent))
+                                 (catch :all error (:category (ex-data error))))))
                         (range 24))
             closing (core/future @gate ((:cleanup parent)))]
         (deliver gate true)
@@ -124,8 +125,8 @@
               (is (= true (deref admitted 3000 :unfinished)))
               (let [closing (core/future ((:cleanup parent)))
                     closed? (loop [attempts 300]
-                              (let [closed? (try ((:fork_scope child)) false
-                                                 (catch Object error
+                              (let [closed? (err/try* ((:fork_scope child)) false
+                                                 (catch :all error
                                                    (= :execution-environment-closed (:category (ex-data error)))))]
                                 (cond closed? true
                                       (= 0 attempts) false

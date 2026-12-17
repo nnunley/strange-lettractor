@@ -1,6 +1,7 @@
 (ns attractor.session-error-http-bounded-test
   (:require [clojure.test :refer [deftest is]] [attractor.http-fixture :refer [quote-shell]]
-            [harness.runtime :as runtime] [probes.session-error-http-bounded :as bounded]))
+            [harness.runtime :as runtime] [probes.session-error-http-bounded :as bounded]
+            [attractor.rt.error :as err]))
 ;; Literal expectations: the command test below builds its expected string with
 ;; quote-shell, so it cannot catch a quoting bug on its own.
 (deftest quote-shell-literals
@@ -13,4 +14,4 @@
     (is (= base (bounded/command [])))
     (is (= (str base " 31001") (bounded/command ["31001"])))
     (doseq [args [["0"] ["65536"] ["bad"] ["31001; echo bad"] ["31001" "extra"]]]
-      (is (try (bounded/command args) false (catch Object _ true))))))
+      (is (err/try* (bounded/command args) false (catch :all _ true))))))

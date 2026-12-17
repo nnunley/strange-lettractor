@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]]
             [attractor.harness :as harness]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (deftest harness-lifecycle-test
   (let [h (harness/make-harness)]
@@ -105,10 +106,10 @@
 
 (deftest proposal-validation-is-atomic
   (let [h (harness/make-harness) before @h
-        error (try
+        error (err/try*
                 (harness/apply-proposal! h {:edits [{:kind "memory" :action "create" :id "valid"}
                                                    {:kind "unknown" :action "create" :id "bad"}]})
-                nil (catch Object e e))]
+                nil (catch :all e e))]
     (is (some? error))
     (is (= before @h))))
 
@@ -136,8 +137,8 @@
               {:metadata 1} {:reference []} {:arguments {:description 42}}
               {:arguments {:parameters "not an object"}}]]
     (let [h (harness/make-harness) before @h]
-      (is (some? (try (harness/apply-edit! h (merge {:kind "memory" :id "bad"} bad))
-                      nil (catch Object e e))))
+      (is (some? (err/try* (harness/apply-edit! h (merge {:kind "memory" :id "bad"} bad))
+                      nil (catch :all e e))))
       (is (= before @h)))))
 
 (deftest malformed-loaded-entry-is-rejected
@@ -145,7 +146,7 @@
     (try
       (io/spit path (pr-str (assoc-in (harness/empty-harness-state) [:entries :memory "bad"]
                                     {:id "bad" :kind "memory" :content 42})))
-      (is (some? (try (harness/load-harness path) nil (catch Object e e))))
+      (is (some? (err/try* (harness/load-harness path) nil (catch :all e e))))
       (finally (os/sh "rm" "-f" path)))))
 
 (deftest frozen-harness-can-still-persist

@@ -1,0 +1,44 @@
+(ns attractor.rt.impl.lg.io
+  "let-go implementation behind attractor.rt.io. Host functions are called
+   through their vars (core/read-bytes, io/open, io/close, ...), never
+   captured, so tests that redefine those vars still intercept them."
+  (:refer-clojure :exclude [open read-bytes write! flush close! line-seq read-line])
+  (:require [clojure.core :as core]
+            [io :as io]))
+
+(def id :lg)
+
+(defn open [path mode] (io/open path mode))
+
+(defn read-bytes
+  "let-go's read-bytes returns the raw bytes as a string; convert them to a
+   byte array without decoding."
+  [stream n]
+  (when-let [raw (core/read-bytes stream n)]
+    (bytes raw)))
+
+(defn write! [stream bytes-or-string] (io/write! stream bytes-or-string))
+(defn flush [stream] (io/flush stream))
+(defn close! [stream] (io/close! stream))
+(defn close [closeable] (io/close closeable))
+(defn line-seq [reader] (io/line-seq reader))
+(defn read-line [] (core/read-line))
+
+(defn byte-buffer [] (io/buffer))
+(defn buffer-write! [buffer bytes-or-string] (.Write buffer bytes-or-string) nil)
+(defn buffer-string [buffer] (io/buffer-str buffer))
+
+(defn buffer-read!
+  "The buffer's Read fills the array in place; a short read means fewer than
+   n bytes were available (an empty buffer makes Read throw EOF itself)."
+  [buffer n]
+  (let [out (byte-array n)]
+    (when (pos? n)
+      (let [got (.Read buffer out)]
+        (when (< got n)
+          (throw (ex-info "byte buffer holds fewer bytes than requested"
+                          {:requested n :available got})))))
+    out))
+
+(defn url-encode [s] (io/encode :url s))
+(defn url-decode [s] (io/decode :url s))

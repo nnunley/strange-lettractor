@@ -8,7 +8,8 @@
    The suite has no blanket deadline. A test that can hang bounds itself."
   (:require [clojure.core :as core]
             [clojure.string :as str]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (def flag "--deadline-ms")
 (def poll-ms 25)
@@ -21,7 +22,7 @@
     (cond
       (nil? remaining) {:timeout-ms timeout-ms :args kept}
       (= flag (first remaining))
-      (let [parsed (try (parse-long (str (second remaining))) (catch Object _ nil))]
+      (let [parsed (err/try* (parse-long (str (second remaining))) (catch :all _ nil))]
         (when-not (and parsed (pos? parsed))
           (throw (ex-info (str flag " needs a positive number of milliseconds")
                           {:category :invalid-deadline :value (second remaining)})))
@@ -61,7 +62,7 @@
           (>= (System/currentTimeMillis) deadline)
           ((or on-timeout exit-on-timeout)
            {:timeout-ms timeout-ms
-            :running (when describe (try (describe) (catch Object _ nil)))})
+            :running (when describe (err/try* (describe) (catch :all _ nil)))})
           :else (do (core/sleep poll-ms) (recur)))))
     {:cancel! (fn [] (reset! cancelled true) nil)}))
 

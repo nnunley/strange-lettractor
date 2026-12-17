@@ -3,7 +3,8 @@
             [clojure.core :as core]
             [clojure.string :as str]
             [json :as json]
-            [attractor.mcp-client :as mcp-client]))
+            [attractor.mcp-client :as mcp-client]
+            [attractor.rt.error :as err]))
 
 ;; Fake transports: synchronous fns from request map to response map.
 
@@ -27,8 +28,8 @@
   (json/write-json {:jsonrpc "2.0" :id id :error {:code code :message message}}))
 
 (defn- request-id [request]
-  (try (get (json/read-json (str (:body request))) "id")
-       (catch Object _ 1)))
+  (err/try* (get (json/read-json (str (:body request))) "id")
+       (catch :all _ 1)))
 
 (defn- modern-json-transport [calls result]
   (fn [request]
@@ -73,10 +74,10 @@
                     (swap! calls conj request)
                     {:status 200 :headers {"content-type" "application/json"}
                      :body (rpc-error-body (request-id request) -32602 "Unknown tool")})
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"})
                    "tools/call" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-remote-error (:category (ex-data err))))
     (is (= -32602 (:code (ex-data err))))
     (is (= 1 (count @calls)))))
@@ -87,10 +88,10 @@
                     (swap! calls conj request)
                     {:status 400 :headers {"content-type" "application/json"}
                      :body (rpc-error-body (request-id request) -32600 "Invalid request")})
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"})
                    "tools/call" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-request-error (:category (ex-data err))))
     (is (= 1 (count @calls)))))
 
@@ -126,10 +127,10 @@
                     (if (str/includes? (str (:body request)) "initialize")
                       {:status 200 :headers {} :body (rpc-result (request-id request) {})}
                       {:status 400 :headers {} :body ""}))
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://legacy.example/mcp"})
                    "ping" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-protocol-error (:category (ex-data err))))))
 
 (deftest modern-close-is-a-no-op-without-delete
@@ -142,43 +143,43 @@
 
 (deftest transport-throw-means-unavailable-never-empty
   (let [transport (fn [_] (throw (ex-info "connection refused" {})))
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"})
                    "ping" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-unavailable (:category (ex-data err))))))
 
 (deftest unauthorized-surfaces-auth-failure
   (let [transport (fn [_] {:status 401 :headers {} :body "nope"})
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"})
                    "ping" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-auth-failed (:category (ex-data err))))))
 
 (deftest slow-transport-times-out
   (let [transport (fn [_] (do (clojure.core/sleep 5000) {:status 200 :headers {} :body "{}"}))
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"
                                              :timeout-ms 30})
                    "ping" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-timeout (:category (ex-data err))))))
 
 (deftest aborted-call-cancels
   (let [transport (fn [_] {:status 200 :headers {} :body "{}"})
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"
                                              :aborted? (fn [] true)})
                    "ping" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-cancelled (:category (ex-data err))))))
 
 (deftest malformed-body-fails-closed
   (let [transport (fn [_] {:status 200 :headers {"content-type" "application/json"}
                            :body "not json at all"})
-        err (try (mcp-client/session-request!
+        err (err/try* (mcp-client/session-request!
                    (mcp-client/open-session {:transport transport :endpoint "https://m.example/mcp"})
                    "ping" {})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-protocol-error (:category (ex-data err))))))

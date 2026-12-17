@@ -1,6 +1,8 @@
 (ns attractor.nrepl-client-test
   (:require [clojure.test :refer [deftest is]] [attractor.nrepl-client :as client]
-            [bencode :as bencode] [net :as net]))
+            [attractor.rt.net :as rnet] [net :as net]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (deftest lost-and-malformed-replies-close-the-connection-and-mark-uncertainty
   (doseq [[read-reply category] [[(fn [] nil) :connection-closed]
@@ -9,11 +11,11 @@
                                 [(fn [] {"id" "submit" "status" ["done"] "value" "{"}) :protocol-error]]]
     (let [connection {:connection :socket :closed (atom false) :lock (atom false) :response_timeout_ms 10}
           socket-closed (atom false) sent (atom nil)]
-      (with-redefs [bencode/write! (fn [_ message] (reset! sent message))
-                    bencode/read! (fn [_ _] (read-reply))
-                    net/close! (fn [_] (reset! socket-closed true))]
-        (let [error (try (client/request! connection {:id "submit" :op :workflow/run :dot_source "digraph G {}"}) nil
-                         (catch Object e (ex-data e)))]
+      (with-redefs [rnet/bencode-write! (fn [_ message] (reset! sent message))
+                    rnet/bencode-read! (fn [_ _] (read-reply))
+                    rnet/close! (fn [_] (reset! socket-closed true))]
+        (let [error (err/try* (client/request! connection {:id "submit" :op :workflow/run :dot_source "digraph G {}"}) nil
+                         (catch :all e (ex-data e)))]
           (is (= category (:category error)))
           (is (true? (:outcome_unknown error)))
           (is (= "submit" (:request_id error)))
@@ -22,5 +24,31 @@
           (is @(:closed connection))
           (is (false? @(:lock connection)))
           (is (= :connection-closed
-                 (try (client/request! connection {:op :workflow/list}) nil
-                      (catch Object e (:category (ex-data e)))))))))))
+                 (err/try* (client/request! connection {:op :workflow/list}) nil
+                      (catch :all e (:category (ex-data e)))))))))))
+
+(defn- reply-then-close
+  "A one-shot server that reads one request, answers with raw bytes and
+   closes. Returns its {:host :port}."
+  [raw]
+  (let [listener (net/listen "127.0.0.1" 0)]
+    (scope/future
+      (try (let [connection (net/accept listener)]
+             (try (net/read! connection 4096)
+                  (net/write! connection raw)
+                  (finally (net/close! connection))))
+           (finally (net/close! listener))))
+    (net/local-address listener)))
+
+(deftest truncated-replies-keep-their-categories-on-the-wire
+  ;; A reply cut inside a string's bytes is a transport error; one cut
+  ;; anywhere else reads as a closed connection.
+  (doseq [[raw category message] [["d2:id6:submit5:value3:ab" :transport-error "bencode/read!: unexpected EOF"]
+                                  ["d2:id6:submit5:" :connection-closed "Hub closed the connection before replying"]
+                                  ["d2:id6:submit" :connection-closed "Hub closed the connection before replying"]]]
+    (let [client (client/connect! (reply-then-close raw) {:response_timeout_ms 2000})
+          error (err/try* (client/request! client {:id "submit" :op :workflow/list}) nil
+                          (catch :all e e))]
+      (is (= category (:category (ex-data error))) raw)
+      (is (= message (ex-message error)) raw)
+      (is (true? (:outcome_unknown (ex-data error)))))))

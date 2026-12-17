@@ -5,7 +5,8 @@
             [attractor.parser :as parser]
             [attractor.pipeline :as pipeline]
             [attractor.stylesheet :as stylesheet]
-            [attractor.validation :as validation]))
+            [attractor.validation :as validation]
+            [attractor.rt.error :as err]))
 
 (defn preparation-var-rule [_]
   [{:rule "var_rule" :severity :info :message "var rule"}])
@@ -14,20 +15,20 @@
   [{:rule "var_apply" :severity :info :message "var apply"}])
 
 (deftest dot-bare-values-allow-internal-hyphens-with-strict-identifiers
-  (let [graph (try
+  (let [graph (err/try*
                 (parser/parse-dot
                   "digraph G { start[shape=Mdiamond]; task[llm_model=claude-sonnet-4-5, weight=-2, height=1.5]; exit[shape=Msquare]; start->task->exit; }")
-                (catch Object _ nil))]
+                (catch :all _ nil))]
     (is (= "claude-sonnet-4-5" (get-in graph [:nodes "task" :llm_model])))
     (is (= -2 (get-in graph [:nodes "task" :attrs :weight])))
     (is (= 1.5 (get-in graph [:nodes "task" :attrs :height])))
     (is (= [{:from "start" :to "task"} {:from "task" :to "exit"}]
            (mapv #(select-keys % [:from :to]) (:edges graph))))
-    (is (thrown? Object
+    (is (err/thrown-any?
                  (parser/parse-dot "digraph G { bad-id[shape=box] }")))
-    (is (thrown? Object
+    (is (err/thrown-any?
                  (parser/parse-dot "digraph G { task[llm_model=-claude] }")))
-    (is (thrown? Object
+    (is (err/thrown-any?
                  (parser/parse-dot "digraph G { start -- exit }")))))
 
 (deftest stylesheet-reasoning-effort-is-limited-to-recognized-values
@@ -50,10 +51,10 @@
     (is (nil? (get-in prepared [:graph :nodes "task" :--context-window])))))
 
 (deftest dot-bare-values-retain-trailing-hyphens-and-duration-tokens
-  (let [graph (try
+  (let [graph (err/try*
                 (parser/parse-dot
                   "digraph G { task[model=word-, class=word--, timeout=900s, wait=250ms] }")
-                (catch Object _ nil))]
+                (catch :all _ nil))]
     (is (= "word-" (get-in graph [:nodes "task" :attrs :model])))
     (is (= "word--" (get-in graph [:nodes "task" :attrs :class])))
     (is (= "900s" (get-in graph [:nodes "task" :attrs :timeout])))
@@ -66,7 +67,7 @@
                   "digraph G { task[bad-key=value] }"
                   "digraph G { start -> exit[bad-key=value] }"
                   "digraph G { bad-key=value }"]]
-    (is (thrown? Object (parser/parse-dot source)) source))
+    (is (err/thrown-any? (parser/parse-dot source)) source))
   (let [graph (parser/parse-dot
                 "digraph G { graph[meta.owner=team]; node[meta.source=generated]; edge[meta.route=fast]; start[shape=Mdiamond, meta.node=entry]; task; exit[shape=Msquare]; start->task->exit[meta.edge=review]; task[\"--context-window\"=8000] }")]
     (is (= "team" (get-in graph [:attrs :meta.owner])))
@@ -93,9 +94,9 @@
            (mapv :rule (validation/validate graph [first-rule function-rule second-rule]))))
     (is (= [:first :function :second] @calls)))
   (let [graph (parser/parse-dot "digraph G { start[shape=Mdiamond]; exit[shape=Msquare]; start->exit; }")
-        error (try (validation/validate graph [{:name "missing-apply"}])
+        error (err/try* (validation/validate graph [{:name "missing-apply"}])
                    nil
-                   (catch Object caught caught))]
+                   (catch :all caught caught))]
     (is (= :invalid_lint_rule (:category (ex-data error)))
         "invalid rule maps must fail explicitly")))
 
@@ -108,9 +109,9 @@
                  (validation/validate graph [{:name "var-apply"
                                               :apply (var preparation-var-apply)}]))))
     (doseq [invalid [[[:data]] [{:name "keyword-apply" :apply :missing}]]]
-      (let [error (try (validation/validate graph invalid)
+      (let [error (err/try* (validation/validate graph invalid)
                        nil
-                       (catch Object caught caught))]
+                       (catch :all caught caught))]
         (is (= :invalid_lint_rule (:category (ex-data error))))))))
 
 (deftest public-run-rejects-custom-rule-errors-before-handlers-or-events
@@ -125,7 +126,7 @@
     (handlers/register-handler! registry "codergen"
       (fn [_ _ _ _] (swap! handler-calls inc) {:status :success}))
     (let [prepared (pipeline/prepare dot {:custom-rules [error-rule]})
-          failure (try
+          failure (err/try*
                     (pipeline/run dot {:custom-rules [error-rule]
                                       :registry registry
                                       :logs-root logs
@@ -133,7 +134,7 @@
                                       :on-prepared #(swap! events conj :prepared)
                                       :on-published #(swap! events conj :published)})
                     nil
-                    (catch Object error error))]
+                    (catch :all error error))]
       (is (some #(= "stop_run" (:rule %)) (:diagnostics prepared)))
       (is (= :validation_error (:category (ex-data failure))))
       (is (= 0 @handler-calls))

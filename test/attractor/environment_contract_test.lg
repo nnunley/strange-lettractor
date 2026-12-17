@@ -8,7 +8,8 @@
             [io :as io]
             [os :as os]
             [harness.deadline :as deadline]
-            [attractor.execution :as execution]))
+            [attractor.execution :as execution]
+            [attractor.rt.error :as err]))
 
 (def exec-result-keys #{:stdout :stderr :exit_code :timed_out :duration_ms :cancelled})
 (def dir-entry-keys #{:name :is_dir :size})
@@ -124,10 +125,10 @@
           (is (= 0 (:duration_ms result))))))))
 
 (deftest invalid-requests-are-rejected-before-spawning
-  (is (thrown? Object (execution/make-local-environment {:env_policy :bogus})))
+  (is (err/thrown-any? (execution/make-local-environment {:env_policy :bogus})))
   (with-environment [environment {}]
-    (is (thrown? Object (exec environment "true" 1000 nil {"BAD-NAME" "x"})))
-    (is (thrown? Object (exec environment "true" 1000 nil {"1LEADING" "x"})))
+    (is (err/thrown-any? (exec environment "true" 1000 nil {"BAD-NAME" "x"})))
+    (is (err/thrown-any? (exec environment "true" 1000 nil {"1LEADING" "x"})))
     (let [result (exec environment "true" 1000 "/definitely/not/a/dir/xyz")]
       (is (= 126 (:exit_code result)) "missing working directory is refused with 126")
       (is (str/includes? (:stderr result) "No such file or directory"))

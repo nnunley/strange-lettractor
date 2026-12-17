@@ -1,5 +1,5 @@
 (ns attractor.model-review
-  (:require [attractor.llm :as llm] [clojure.string :as str] [json :as json]))
+  (:require [attractor.llm :as llm] [clojure.string :as str] [attractor.rt.json :as rjson] [attractor.rt.text :as text]))
 
 (def report-schema
   {:type "object" :additionalProperties false
@@ -19,7 +19,7 @@
   [model packet-fn options]
   (let [window (:context_window options) reserve (:reserve_tokens options)
         output (get options :max_output_tokens 1024)
-        counter (get options :count_tokens #(count (bytes %)))]
+        counter (get options :count_tokens #(count (text/utf8-bytes %)))]
     (when-not (and (string? model) (not (str/blank? model)) (fn? packet-fn)
                   (fn? counter) (integer? window) (pos? window)
                   (integer? reserve) (pos? reserve) (< reserve window)
@@ -38,7 +38,7 @@
                           "references to supplied evidence. Use the required structured report.\n"
                           "Review lens: " (or (:prompt node) "Task correctness and acceptance coverage")
                           "\nEvidence packet:\n" packet)
-              size (counter (json/write-json
+              size (counter (rjson/write
                               {:messages [{:role :user :content prompt}]
                                :response_format {:type "json_schema" :json_schema report-schema :strict true}}))]
           (when-not (and (integer? size) (>= size 0)) (reject! :review_counter_invalid))
@@ -68,7 +68,7 @@
                      (let [task (packet-fn n c g logs)]
                        (when-not (and (string? task) (not (str/blank? task)))
                          (reject! :review_packet_invalid))
-                       (str task "\nIndependent review reports:\n" (json/write-json reports))))
+                       (str task "\nIndependent review reports:\n" (rjson/write reports))))
                    options)]
       (invoke (assoc node :prompt
                      "Adjudicate both independent reports against the original task and evidence. Identify conflicts and unsupported claims. Approve only when the evidence suffices; otherwise request revision.")

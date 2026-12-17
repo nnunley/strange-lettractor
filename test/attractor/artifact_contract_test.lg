@@ -4,7 +4,8 @@
             [attractor.context :as c]
             [attractor.handlers :as h]
             [attractor.pipeline :as pipeline]
-            [io :as io] [os :as os] [json :as json]))
+            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.error :as err]))
 
 ;; SCN-ARTIFACT-STORE: not persistent inventory reconstruction.
 (defn- root []
@@ -51,8 +52,8 @@
                                    (if (= "mv" (first args))
                                      {:exit 7 :err "publication denied"}
                                      (apply shell args)))]
-                (try (c/store-artifact! store "stable" "New" (str original "y"))
-                     nil (catch Object e (ex-data e))))]
+                (err/try* (c/store-artifact! store "stable" "New" (str original "y"))
+                     nil (catch :all e (ex-data e))))]
     (is (= :artifact-write-failed (:category error)))
     (is (= entry (get-in @store [:artifacts "stable"])))
     (is (= [info] (c/list-artifacts store)))

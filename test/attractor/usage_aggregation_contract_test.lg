@@ -1,5 +1,5 @@
 (ns attractor.usage-aggregation-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (defn- two-step-generation [first-usage second-usage]
   (let [adapter (llm/make-adapter "fixture"
@@ -23,8 +23,8 @@
                        :reasoning_tokens left :cache_read_tokens nil :cache_write_tokens left}
           second-usage {:input_tokens 4 :output_tokens 2 :total_tokens 6
                         :reasoning_tokens right :cache_read_tokens nil :cache_write_tokens right}
-          result (try (two-step-generation first-usage second-usage)
-                      (catch Object e {:error (ex-message e)}))]
+          result (err/try* (two-step-generation first-usage second-usage)
+                      (catch :all e {:error (ex-message e)}))]
       (is (= "done" (:text result)) (pr-str result))
       (is (= {:input_tokens 6 :output_tokens 3 :total_tokens 9
                :reasoning_tokens expected :cache_read_tokens nil :cache_write_tokens expected}
@@ -34,8 +34,8 @@
 (deftest raw-provider-metadata-remains-per-step-and-is-not-added-as-a-number
   (let [first-usage {:input_tokens 2 :output_tokens 1 :total_tokens 3 :raw {"source" "first"}}
         second-usage {:input_tokens 4 :output_tokens 2 :total_tokens 6 :raw {"source" "second"}}
-        result (try (two-step-generation first-usage second-usage)
-                    (catch Object e {:error (ex-message e)}))]
+        result (err/try* (two-step-generation first-usage second-usage)
+                    (catch :all e {:error (ex-message e)}))]
     (is (= "done" (:text result)) (pr-str result))
     (is (= 9 (get-in result [:total_usage :total_tokens])))
     (is (= [first-usage second-usage] (mapv :usage (:steps result))))

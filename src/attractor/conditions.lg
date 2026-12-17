@@ -1,5 +1,5 @@
 (ns attractor.conditions
-  (:require [clojure.string :as str] [attractor.parser :as parser]))
+  (:require [clojure.string :as str] [attractor.parser :as parser] [attractor.rt.error :as err]))
 
 ;; Parse a condition literal (strips surrounding quotes if present)
 (defn parse-literal [v]
@@ -101,8 +101,8 @@
                (map parse-clause (split-clauses condition))))))
 
 (defn validate-condition-syntax [condition]
-  (try
+  (err/try*
     (when-not (str/blank? condition)
       (doseq [clause (split-clauses condition)] (parse-clause clause)))
     nil
-    (catch Object e (ex-message e))))
+    (catch :all e (ex-message e))))

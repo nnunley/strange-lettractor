@@ -5,11 +5,13 @@
    periodic hub-event ticks, and translates Ctrl-C into a console interrupt
    that the dispatcher routes by state (discard draft, cancel focus, or quit
    when idle)."
-  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [async :as async]
-            [term :as term] [tiny-tui.screen :as screen]
+  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core]
+            [attractor.rt.term :as rterm] [tiny-tui.screen :as screen]
             [tiny-tui.core :as tui] [tiny-tui.input :as tinput]
             [tiny-tui.layout :as layout] [tiny-tui.style :as style] [tiny-tui.key :as key]
-            [attractor.console.session :as session]))
+            [attractor.console.session :as session]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 (def ^:private max-transcript 2000)
 
@@ -104,14 +106,14 @@
   "Return a read-key-fn: a keystroke from the reader future when one is
    pending, otherwise a ::tick after poll-ms so hub events keep flowing."
   [read-key poll-ms]
-  (let [keys (async/chan)]
-    (core/future
+  (let [keys (wait/chan)]
+    (scope/future
       (loop []
         (let [k (read-key)]
-          (async/>!! keys (if (nil? k) ::eof k))
+          (wait/put!! keys (if (nil? k) ::eof k))
           (when-not (nil? k) (recur)))))
     (fn []
-      (let [[value _] (async/alts! [keys (async/timeout poll-ms)])]
+      (let [[value _] (wait/alts! [keys (wait/timeout poll-ms)])]
         (cond
           (nil? value) ::tick
           (= value ::eof) nil
@@ -128,8 +130,8 @@
         flush-lines (or (:flush-lines opts)
                         (fn [lines]
                           (screen/erase-widget!)
-                          (doseq [line lines] (term/write (str (safe-text line) "\r\n")))
-                          (term/flush)))
+                          (doseq [line lines] (rterm/write (str (safe-text line) "\r\n")))
+                          (rterm/flush)))
         init {:console console :transcript (vec help) :buffering false
               :inline? (:inline? opts) :flush-lines flush-lines :pending []
               :input (tinput/create {:placeholder "message, : form, /help"})}

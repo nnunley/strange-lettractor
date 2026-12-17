@@ -4,7 +4,8 @@
             [clojure.core :as core]
             [json :as json]
             [attractor.llm :as llm]
-            [attractor.providers :as providers]))
+            [attractor.providers :as providers]
+            [attractor.rt.error :as err]))
 
 (deftest test-model-catalog-supports-provider-capability-and-alias-lookups
   (is (= "claude-opus-4-6" (:id (llm/get-model-info "opus"))))
@@ -15,7 +16,7 @@
 
 (deftest test-provider-errors-have-portable-taxonomy-and-retry-after
   (let [error
-        (try
+        (err/try*
           (llm/openai-complete
             {:model "gpt-test" :api_key "bad" :messages []
              :transport
@@ -23,7 +24,7 @@
                {:status 429 :headers {"retry-after" "2.5"}
                 :body "{\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}"})})
           nil
-          (catch Object e e))
+          (catch :all e e))
         data (ex-data error)]
     (is (= :rate-limit (:category data)))
     (is (true? (:retryable data)))
@@ -31,7 +32,7 @@
     (is (= "rate_limit" (:error_code data)))
     (is (= 2.5 (:retry_after data))))
   (let [error
-        (try
+        (err/try*
           (llm/gemini-complete
             {:model "gemini-test" :api_key "bad" :messages []
              :transport
@@ -39,7 +40,7 @@
                {:status 400
                 :body "{\"error\":{\"status\":\"UNAUTHENTICATED\",\"message\":\"bad\"}}"})})
           nil
-          (catch Object e e))]
+          (catch :all e e))]
     (is (= :authentication (:category (ex-data error))))
     (is (false? (:retryable (ex-data error))))))
 
@@ -62,7 +63,7 @@
     (is (= [1.0 2.0] @delays))
     (is (= [[1 1.0] [2 2.0]] @callbacks)))
   (let [calls (atom 0)
-        error (try
+        error (err/try*
                 (llm/retry
                   (fn []
                     (swap! calls inc)
@@ -71,7 +72,7 @@
                   {:max_retries 2 :max_delay 60.0
                    :sleep_fn (fn [_] nil)})
                 nil
-                (catch Object e e))]
+                (catch :all e e))]
     (is (= 1 @calls))
     (is (= 90.0 (:retry_after (ex-data error))))))
 
@@ -106,14 +107,14 @@
     (is (= 4 @llm-calls))
     (is (= 1 @tool-calls)))
   (let [calls (atom 0)
-        error (try
+        error (err/try*
                 (llm/retry
                   (fn []
                     (swap! calls inc)
                     (throw (ex-info "bad request" {:retryable false})))
                   {:max_retries 3 :sleep_fn (fn [_] nil)})
                 nil
-                (catch Object e e))]
+                (catch :all e e))]
     (is (= 1 @calls))
     (is (= "bad request" (ex-message error)))))
 
@@ -353,12 +354,12 @@
               {:anthropic
                {:thinking {:type "enabled" :budget_tokens 5000}}}}]]
       (is (= :invalid-request
-             (try
+             (err/try*
                (do (llm/anthropic-complete
                      (merge {:model "claude" :api_key "key" :messages []}
                             options))
                    nil)
-               (catch Object error (:category (ex-data error)))))))))
+               (catch :all error (:category (ex-data error)))))))))
 
 (deftest test-native-adapters-reject-invalid-reasoning-effort
   (doseq [call [(fn [] (llm/openai-complete
@@ -371,8 +372,8 @@
                          {:model "gemini" :api_key "key" :messages []
                           :reasoning_effort "enormous"}))]]
     (is (= :invalid-reasoning-effort
-           (try (do (call) nil)
-                (catch Object error (:category (ex-data error))))))))
+           (err/try* (do (call) nil)
+                (catch :all error (:category (ex-data error))))))))
 
 (deftest test-adapters-omit-unset-generation-settings
   (let [captures (atom {})
@@ -709,14 +710,14 @@
   (doseq [image [{:url "https://example.test/x.png" :data "PNG"}
                  {}]]
     (let [error
-          (try
+          (err/try*
             (llm/openai-complete
               {:model "gpt" :api_key "key"
                :messages [{:role :user
                            :content [{:kind :image :image image}]}]
                :transport (fn [_] (throw (ex-info "network called" {})))})
             nil
-            (catch Object e e))]
+            (catch :all e e))]
       (is (= :invalid-request (:category (ex-data error))))
       (is (= :image (:content_kind (ex-data error)))))))
 
@@ -904,13 +905,13 @@
              ["anthropic" llm/anthropic-complete
               {:kind :audio :audio {:data "WAV"}}]]]
       (let [error
-            (try
+            (err/try*
               (complete
                 {:model "test" :api_key "key"
                  :messages [{:role :user :content [message]}]
                  :transport (fn [_] (throw (ex-info "should not send" {})))})
               nil
-              (catch Object e e))]
+              (catch :all e e))]
         (is (= :invalid-request (:category (ex-data error))))
         (is (= provider (:provider (ex-data error))))))))
 
@@ -1206,9 +1207,9 @@
              [(apply str (repeat 65 "a")) {:type "object"}]
              ["valid_name" {:type "array"}]]]
       (is (true?
-            (try
+            (err/try*
               (do (llm/make-tool name "bad" schema) false)
-              (catch Object _ true)))))))
+              (catch :all _ true)))))))
 
 (deftest test-generate-object-parses-and-validates-schema
   (let [schema {:type "object"
@@ -1229,7 +1230,7 @@
     (is (= 30 (get-in result [:output "age"])))
     (is (= 6 (get-in result [:total_usage :total_tokens])))
     (is (true?
-          (try
+          (err/try*
             (do (llm/generate-object
                   "mock/test" "bad" schema
                   {:mock_handler
@@ -1238,7 +1239,7 @@
                       :message {:role :assistant :content "{\"name\":\"Alice\"}"}
                       :usage {} :finish_reason :stop})})
                 false)
-            (catch Object _ true))))))
+            (catch :all _ true))))))
 
 (deftest test-client-routes-default-and-explicit-providers
   (let [calls (atom [])
@@ -1262,11 +1263,11 @@
                                        :model "other-model" :messages []}))))
     (is (= [["alpha" "native-model"] ["beta" "other-model"]] @calls))
     (is (true?
-          (try
+          (err/try*
             (do (llm/client-complete (llm/make-client {:providers {}})
                                      {:model "ambiguous" :messages []})
                 false)
-            (catch Object _ true))))))
+            (catch :all _ true))))))
 
 (deftest test-client-middleware-uses-onion-order
   (let [events (atom [])
@@ -1527,9 +1528,9 @@
         result (llm/stream-object "mock/model" "name" schema
                                   {:client client})]
     (is (true?
-          (try
+          (err/try*
             (do ((:object result)) false)
-            (catch Object error
+            (catch :all error
               (= :no-object-generated (:category (ex-data error)))))))))
 
 (deftest test-stream-object-resets-partial-state-after-a-tool-call-step
@@ -1596,12 +1597,12 @@
                                  :default_provider "mock"})]
     ((:abort controller))
     (is (true?
-          (try
+          (err/try*
             (do (llm/generate "mock/model" "go"
                               {:client client
                                :abort_signal (:signal controller)})
                 false)
-            (catch Object error
+            (catch :all error
               (= :abort (:category (ex-data error)))))))
     (is (= 0 @complete-calls))
     (let [live-controller (llm/make-abort-controller)
@@ -1614,9 +1615,9 @@
       (core/sleep 20)
       (is (true? @stream-closed))
       (is (true?
-            (try
+            (err/try*
               (do (doall (rest events)) false)
-              (catch Object error
+              (catch :all error
                 (= :abort (:category (ex-data error))))))))))
 
 (deftest test-stream-close-is-terminal-before-first-realization
@@ -1652,9 +1653,9 @@
     ;; Leave the stream idle: demanding its tail could itself trigger cleanup.
     (is (= :closed (deref closed 2000 :cleanup-missing)))
     (is (= :request-timeout
-           (try
+           (err/try*
              (do (doall (rest events)) nil)
-             (catch Object error (:category (ex-data error))))))))
+             (catch :all error (:category (ex-data error))))))))
 
 (deftest test-high-level-apis-enforce-per-step-timeouts
   (let [adapter
@@ -1678,9 +1679,9 @@
                                          {:client client
                                           :timeout {:per_step 0.005}}))))]]
       (is (true?
-            (try
+            (err/try*
               (do (operation) false)
-               (catch Object error
+               (catch :all error
                  (= :request-timeout (:category (ex-data error))))))))))
 
 (deftest test-stream-per-step-timeout-covers-the-whole-provider-call
@@ -1703,13 +1704,13 @@
           client (llm/make-client {:providers {"mock" adapter}
                                    :default_provider "mock"})]
       (is (= :request-timeout
-             (try
+             (err/try*
                (do (doall (:events
                             (llm/stream "mock/model" "go"
                                         {:client client
                                          :timeout {:per_step 0.03}})))
                    nil)
-               (catch Object error (:category (ex-data error)))))))))
+               (catch :all error (:category (ex-data error)))))))))
 
 (deftest test-total-timeout-bounds-tool-execution-and-retry-delay
   (let [calls (atom 0)
@@ -1726,7 +1727,7 @@
                                  :default_provider "mock"})
         started (System/currentTimeMillis)
         error
-        (try
+        (err/try*
           (do
             (llm/generate
               "mock/model" "go"
@@ -1734,7 +1735,7 @@
                :tools [{:name "slow_tool" :parameters {:type "object"}
                         :execute (fn [_] (core/sleep 100) "done")}]})
             nil)
-          (catch Object error error))]
+          (catch :all error error))]
     (is (= :request-timeout (:category (ex-data error))))
     (is (= :total (:scope (ex-data error))))
     (is (< (- (System/currentTimeMillis) started) 80)))
@@ -1749,7 +1750,7 @@
                                  :default_provider "mock"})
         started (System/currentTimeMillis)]
     (is (= :request-timeout
-           (try
+           (err/try*
              (do (llm/generate "mock/model" "go"
                                {:client client :timeout {:total 0.5}
                                 :retry_policy
@@ -1758,7 +1759,7 @@
                                              (deliver retry-scheduled
                                                [(:category (ex-data error)) delay]))}})
                  nil)
-             (catch Object error (:category (ex-data error))))))
+             (catch :all error (:category (ex-data error))))))
     (is (= [:rate-limit 5.0] (deref retry-scheduled 0 :retry-not-reached)))
     (is (< (- (System/currentTimeMillis) started) 2000))))
 
@@ -1780,12 +1781,12 @@
                    (core/sleep 5)
                    ((:abort controller)))]
     (is (= :abort
-           (try
+           (err/try*
              (do (llm/generate "mock/model" "go"
                                {:client client
                                 :abort_signal (:signal controller)})
                  nil)
-             (catch Object error (:category (ex-data error))))))
+             (catch :all error (:category (ex-data error))))))
     @canceler
     (is (fn? (:aborted? @captured-signal)))
     (is (true? ((:aborted? @captured-signal))))))
@@ -1831,11 +1832,11 @@
         client (llm/make-client {:providers {"mock" adapter}
                                  :default_provider "mock"})
         result (core/future
-                 (try
+                 (err/try*
                    (doall (:events (llm/stream "mock/model" "go"
                                       {:client client :timeout {:per_step 0.1}})))
                    :unexpected-success
-                   (catch Object error (:category (ex-data error)))))
+                   (catch :all error (:category (ex-data error)))))
         handle (deref registration 2000 nil)]
     (is (fn? (:register handle)) "the adapter acquired a handle before timing out")
     (is (= :request-timeout (deref result 2000 :pending)))
@@ -1892,14 +1893,14 @@
           client (llm/make-client {:providers {"mock" adapter}
                                    :default_provider "mock"})]
       (is (= "open failed"
-             (try
+             (err/try*
                (do (doall (:events
                             (llm/stream
                               "mock/model" "go"
                               {:client client :max_retries max-retries
                                :retry_policy {:sleep_fn (fn [_] nil)}})))
                    nil)
-               (catch Object error (ex-message error)))))
+               (catch :all error (ex-message error)))))
       (is (= expected-attempts @attempts))
       (is (= (vec (range 1 (inc expected-attempts))) @closed)))))
 
@@ -2066,12 +2067,12 @@
                      :client client}))))
     (is (= [{:role :user :content "From history"}] (:messages @captured)))
     (is (true?
-          (try
+          (err/try*
             (do (llm/generate "native-model" nil
                               {:messages [{:role :user :content "Hi"}]
                                :prompt "also hi" :client client})
                 false)
-            (catch Object _ true))))))
+            (catch :all _ true))))))
 
 (deftest test-generate-executes-active-tools-and-aggregates-steps
   (let [requests (atom [])
@@ -2731,19 +2732,19 @@
 (deftest test-provider-failures-are-not-mock-successes
   (testing "Unknown providers are rejected"
     (is (true?
-          (try
+          (err/try*
             (do (llm/complete {:provider "unknown" :model "x" :messages []}) false)
-            (catch Object _ true)))))
+            (catch :all _ true)))))
 
   (testing "Provider HTTP failures are raised"
     (let [transport (fn [_] {:status 401 :body "{\"error\":{\"message\":\"bad key\"}}"})]
       (is (true?
-            (try
+            (err/try*
               (do (llm/anthropic-complete
                     {:model "claude-test" :api_key "bad"
                      :transport transport :messages []})
                   false)
-              (catch Object _ true))))))
+              (catch :all _ true))))))
 
   (testing "Explicitly missing credentials are configuration errors"
     (doseq [call [(fn [] (llm/openai-complete
@@ -2752,7 +2753,7 @@
                            {:model "claude-test" :api_key "" :messages []}))
                   (fn [] (llm/gemini-complete
                            {:model "gemini-test" :api_key "" :messages []}))]]
-      (is (true? (try (do (call) false) (catch Object _ true)))))))
+      (is (true? (err/try* (do (call) false) (catch :all _ true)))))))
 
 (deftest test-openai-native-responses-request-and-response
   (let [captured (atom nil)

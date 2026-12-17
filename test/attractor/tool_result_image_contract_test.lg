@@ -1,6 +1,7 @@
 (ns attractor.tool-result-image-contract-test
   (:require [clojure.test :refer [deftest is]] [clojure.string :as str]
-            [attractor.llm :as llm] [json :as json]))
+            [attractor.llm :as llm] [json :as json]
+            [attractor.rt.error :as err]))
 
 (defn- capture [provider result]
   (let [requests (atom [])
@@ -10,17 +11,17 @@
                    :openai {:id "o" :status "completed" :output [] :usage {}}
                    :anthropic {:id "a" :content [] :stop_reason "end_turn" :usage {}}
                    {:responseId "g" :candidates [] :usageMetadata {}})]
-    (try
+    (err/try*
       (complete {:model "fixture" :api_key "unused"
                  :messages [{:role :tool :content [{:kind :tool_result
                    :tool_result (merge {:tool_call_id "call-image" :tool_name "read_file"} result)}]}]
                  :transport (fn [request] (swap! requests conj request)
                               {:status 200 :body (json/write-json response)})})
       {:body (json/read-json (:body (first @requests))) :requests (count @requests)}
-      (catch Object error {:error (ex-data error) :requests (count @requests)}))))
+      (catch :all error {:error (ex-data error) :requests (count @requests)}))))
 
 (defn- wire-images [provider body]
-  (try (case provider
+  (err/try* (case provider
     :openai (mapv (fn [part]
                     (let [[_ mime data] (re-find #"^data:([^;]+);base64,(.*)$" (get part "image_url"))]
                       [mime data]))
@@ -29,7 +30,7 @@
                     (rest (get-in body ["messages" 0 "content" 0 "content"])))
     (mapv #(vector (get-in % ["inlineData" "mimeType"]) (get-in % ["inlineData" "data"]))
           (rest (get-in body ["contents" 0 "parts"]))))
-    (catch Object _ ::missing-images)))
+    (catch :all _ ::missing-images)))
 
 (deftest explicit-singular-and-ordered-plural-images-reach-every-wire
   (doseq [provider [:openai :anthropic :gemini]

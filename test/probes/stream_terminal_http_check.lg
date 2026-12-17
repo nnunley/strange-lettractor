@@ -1,4 +1,4 @@
-(ns main (:require [attractor.llm :as llm] [http :as http] [json :as json]))
+(ns main (:require [attractor.llm :as llm] [http :as http] [json :as json] [attractor.rt.error :as err]))
 
 (defn counts [base]
   (json/read-json (:body (http/request {:url (str base "/counts")}))))
@@ -23,16 +23,16 @@
         result (llm/stream "test" "probe"
                  {:client client :max_retries 2
                   :retry_policy {:sleep_fn #(swap! delays conj %)}})
-        worker (future (try {:events (vec (:events result))}
-                            (catch Object e {:thrown (ex-data e)})))]
+        worker (future (err/try* {:events (vec (:events result))}
+                            (catch :all e {:thrown (ex-data e)})))]
     (try
       (let [delivery (deref worker 1500 ::pending)
             events (:events delivery)
             error-event (first (filter #(= :error (:type %)) events))
             error (when error-event (ex-data (:error error-event)))
             final-error (when (not= ::pending delivery)
-                          (try ((:response result)) nil
-                               (catch Object e (ex-data e))))
+                          (err/try* ((:response result)) nil
+                               (catch :all e (ex-data e))))
             partial ((:partial_response result))
             after (await-cleanup base (inc (get before "canceled")))
             text (when (not= ::pending delivery) (apply str (:text_stream result)))

@@ -3,7 +3,8 @@
             [attractor.handlers :as handlers] [attractor.context :as context]
             [attractor.execution :as execution] [attractor.profiles :as profiles]
             [attractor.pipeline :as pipeline] [attractor.interviewer :as interviewer]
-            [io :as io] [os :as os] [clojure.string :as str]))
+            [io :as io] [os :as os] [clojure.string :as str]
+            [attractor.rt.error :as err]))
 
 (deftest handler-resolves-independent-presence-overrides
   (let [seen (atom []) root (str (os/temp-dir) "/lettractor-hook-handler-" (rand-int 1000000000))
@@ -80,8 +81,8 @@
       (let [session (get-in @threads ["shared" :session])
             owner (future (backend (assoc node :attractor.tool-hooks/invocation {:pre "owner-pre"}) "owner" nil))]
         (is (= true (deref started 1000 false)))
-        (let [error (try (backend (assoc node :attractor.tool-hooks/invocation {:pre "intruder"} :cancelled? (fn [] true)) "busy" nil)
-                         nil (catch Object e (ex-data e)))]
+        (let [error (err/try* (backend (assoc node :attractor.tool-hooks/invocation {:pre "intruder"} :cancelled? (fn [] true)) "busy" nil)
+                         nil (catch :all e (ex-data e)))]
           (is (contains? #{:session-busy :cancelled} (:category error))))
         (is (= :processing (:state @session)))
         (is (= "owner-pre" (:pre @(:tool_hook_context @session))))
@@ -163,10 +164,10 @@
                         (when (and changed? (= :pending old) (= :cancelled new))
                           (deliver observed true))
                         changed?))]
-      (let [worker (future (try (backend
+      (let [worker (future (err/try* (backend
                           (assoc node :attractor.tool-hooks/invocation {:pre "must-not-install"}
                             :cancelled? (fn [] (deliver entered true) @cancelled))
-                          "must-not-admit" nil) nil (catch Object e (ex-data e))))]
+                          "must-not-admit" nil) nil (catch :all e (ex-data e))))]
         (try
           (is (= true (deref entered 1000 false)))
           (reset! cancelled true)

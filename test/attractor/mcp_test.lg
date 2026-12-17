@@ -3,7 +3,7 @@
             [clojure.string :as str]
             [clojure.edn :as edn]
             [clojure.core :as core]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [io :as io]
             [os :as os]
             [json :as json]
@@ -12,7 +12,8 @@
             [attractor.cli :as cli]
             [attractor.agent :as agent]
             [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; ---------------------------------------------------------------------------
 ;; Fixture helpers.
@@ -36,9 +37,9 @@
                     (if (and (= mode :registration) (= "b__query" (get-in tool [:definition :name])))
                       (throw (ex-info "registration failed" {}))
                       (register registry tool)))]
-      (is (try (mcp/admit-servers! session ["a" "b"]
+      (is (err/try* (mcp/admit-servers! session ["a" "b"]
                  {:project-root "/fake" :read-text #(get files %) :file-exists #(contains? files %)
-                  :token-reader (fn [_] "synthetic")}) false (catch Object _ true))))
+                  :token-reader (fn [_] "synthetic")}) false (catch :all _ true))))
     (is (= before @reg))
     (is (= (if (= mode :collision) 1 2) @closed))
     (is (empty? (:mcp_close_fns @session))))))
@@ -73,12 +74,12 @@
      :user (str base "/user/.attractor/mcp")}))
 
 (defn- file-access []
-  {:read-text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+  {:read-text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
    :file-exists (fn [path] (some? (os/stat path)))
    :list-dir (fn [path]
-               (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+               (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                               (os/ls path)))
-                    (catch Object _ [])))})
+                    (catch :all _ [])))})
 
 (defn- base-opts [roots transport token-reader]
   {:project-root (:project roots) :user-root (:user roots)
@@ -89,20 +90,20 @@
 (defn- journey-env []
   (execution/make-environment
     {:working_directory (fn [] "/repo")
-     :file_exists (fn [path] (some? (try (os/stat path) (catch Object _ nil))))
-     :read_text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+     :file_exists (fn [path] (some? (err/try* (os/stat path) (catch :all _ nil))))
+     :read_text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
      :list_directory (fn [path _depth]
-                       (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                       (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                                       (os/ls path)))
-                            (catch Object _ [])))
+                            (catch :all _ [])))
      :inspect_command (fn [_] {:exit_code 1 :stdout ""})}))
 
 (defn- rpc-result [id result]
   (json/write-json {:jsonrpc "2.0" :id id :result result}))
 
 (defn- request-id [request]
-  (try (get (json/read-json (str (:body request))) "id")
-       (catch Object _ 1)))
+  (err/try* (get (json/read-json (str (:body request))) "id")
+       (catch :all _ 1)))
 
 (defn- call-echo [request text]
   (rpc-result (request-id request) {:content [{:type "text" :text text}]}))
@@ -134,10 +135,10 @@
               (assoc (manifest-for "demo" "https://m.example/mcp" [(query-tool)])
                      :refresh-token-env "T")]]]
       (write-manifest! (:project roots) "demo" manifest)
-      (let [err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+      (let [err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                          (base-opts roots (fn [_] {:status 200 :headers {} :body "{}"})
                                                     (fn [_] "tok")))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :mcp-manifest-invalid (:category (ex-data err))) (str "case: " label))))))
 
 (defn- make-session-with-mcp [roots requests server-ids transport token-reader & [extra]]
@@ -167,18 +168,18 @@
 
 (deftest unknown-server-fails-closed
   (let [roots (make-roots)
-        err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["ghost"]
+        err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["ghost"]
                                      (base-opts roots (fn [_] {}) (fn [_] "tok")))
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-not-found (:category (ex-data err))))))
 
 (deftest missing-token-reference-fails-closed-with-guidance
   (let [roots (make-roots)]
     (write-manifest! (:project roots) "demo"
                      (manifest-for "demo" "https://m.example/mcp" [(query-tool)]))
-    (let [err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+    (let [err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                        (base-opts roots (fn [_] {}) (fn [_] nil)))
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :mcp-auth-missing (:category (ex-data err))))
       (is (= "MCP_TEST_TOKEN" (:token_env (ex-data err)))))))
 
@@ -188,9 +189,9 @@
                            (manifest-for "demo" "https://p.example/mcp" [(query-tool)]))
         _ (write-manifest! (:user roots) "demo"
                            (manifest-for "demo" "https://u.example/mcp" [(query-tool)]))
-        err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+        err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                      (base-opts roots (fn [_] {}) (fn [_] "tok")))
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-cross-root-conflict (:category (ex-data err))))))
 
 ;; ---------------------------------------------------------------------------
@@ -225,11 +226,11 @@
                         :complete_fn (fn [request]
                                        (swap! requests2 conj request)
                                        {:message {:role :assistant :content "done"} :tool_calls []})})
-            err (try (mcp/admit-servers!
+            err (err/try* (mcp/admit-servers!
                        session2 ["demo"]
                        (base-opts roots (fn [_] {:status 200 :headers {} :body "{}"})
                                   (fn [_] "tok")))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (try
           (is (= :mcp-tool-collision (:category (ex-data err))))
           (finally (agent/close-session! session2)))))))
@@ -312,7 +313,7 @@
       (try
         (let [tool (profiles/registry-get
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")
-              err (try ((:executor tool) {:symbol "AAA"} nil) (catch Object e e))]
+              err (err/try* ((:executor tool) {:symbol "AAA"} nil) (catch :all e e))]
           (is (= :mcp-auth-failed (:category (ex-data err)))))
         (finally (agent/close-session! session))))))
 
@@ -367,7 +368,7 @@
       (try
         (let [tool (profiles/registry-get
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")
-              err (try ((:executor tool) {:symbol "AAA"} nil) (catch Object e e))]
+              err (err/try* ((:executor tool) {:symbol "AAA"} nil) (catch :all e e))]
           (is (= :mcp-unavailable (:category (ex-data err)))))
         (finally (agent/close-session! session))))))
 
@@ -386,7 +387,7 @@
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")
               output ((:executor tool) {:symbol "AAA"} nil)
               entry (last @(:mcp_evidence @session))]
-          (is (<= (count (bytes output)) 8192))
+          (is (<= (count (text/utf8-bytes output)) 8192))
           (is (str/includes? output "[MCP result truncated"))
           (is (true? (:truncated entry))))
         (finally (agent/close-session! session))))))
@@ -410,8 +411,8 @@
           (is (some? tool))
           (let [ok ((:executor tool) {:uri "mcp://demo/quotes"} nil)]
             (is (str/includes? ok "q1")))
-          (let [err (try ((:executor tool) {:uri "mcp://demo/other"} nil)
-                         (catch Object e e))]
+          (let [err (err/try* ((:executor tool) {:uri "mcp://demo/other"} nil)
+                         (catch :all e e))]
             (is (= :mcp-resource-denied (:category (ex-data err))))))
         (finally (agent/close-session! session))))))
 
@@ -569,9 +570,9 @@
           (try
             (is (= ["demo"] (mapv :server_id (:mcp_servers @session))) (str "case: " label))
             (finally (agent/close-session! session))))
-        (let [err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+        (let [err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                            (base-opts roots (fn [_] {}) (fn [_] "tok")))
-                       (catch Object e e))]
+                       (catch :all e e))]
           (is (= :mcp-manifest-invalid (:category (ex-data err))) (str "case: " label)))))))
 
 (deftest label-output-escapes-server-markup
@@ -584,9 +585,9 @@
     (write-manifest! (:project roots) "demo"
                      (assoc (manifest-for "demo" "https://m.example/mcp" [(query-tool)])
                             :registration-endpoint "http://m.example/register"))
-    (let [err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+    (let [err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                        (base-opts roots (fn [_] {}) (fn [_] "tok")))
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :mcp-manifest-invalid (:category (ex-data err)))))))
 
 (deftest find-manifest-flags-divergence
@@ -649,9 +650,9 @@
               (assoc (manifest-for "demo" "https://m.example/mcp" [(query-tool)])
                      :command ["x"])]]]
       (write-manifest! (:project roots) "demo" manifest)
-      (let [err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+      (let [err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                          (base-opts roots (fn [_] {}) (fn [_] "tok")))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :mcp-manifest-invalid (:category (ex-data err))) (str "case: " label))))))
 
 (deftest stdio-admission-spawns-owned-process-with-pid-evidence
@@ -698,9 +699,9 @@
     (write-manifest! (:project roots) "demo"
                      (assoc (stdio-manifest "demo" ["/bin/cat"]) :token-env "MCP_TEST_TOKEN"))
     (testing "missing token fails closed without spawning"
-      (let [err (try (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
+      (let [err (err/try* (mcp/admit-servers! (atom {:id "s" :mcp_evidence (atom [])}) ["demo"]
                                          (base-opts roots (fn [_] {}) (fn [_] nil)))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :mcp-auth-missing (:category (ex-data err))))))
     (testing "present token admits"
       (let [requests (atom [])
@@ -728,7 +729,7 @@
         (let [tool (profiles/registry-get
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")
               t0 (System/currentTimeMillis)
-              err (try ((:executor tool) {:symbol "AAA"} nil) (catch Object e e))]
+              err (err/try* ((:executor tool) {:symbol "AAA"} nil) (catch :all e e))]
           (is (= :mcp-unavailable (:category (ex-data err))))
           (is (< (- (System/currentTimeMillis) t0) 10000)))
         (finally (agent/close-session! session))))))
@@ -836,7 +837,7 @@
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")]
           ((:executor tool) {:symbol "AAA"} nil)
           (reset! mode :endpoint-down)
-          (let [err (try ((:executor tool) {:symbol "BBB"} nil) (catch Object e e))]
+          (let [err (err/try* ((:executor tool) {:symbol "BBB"} nil) (catch :all e e))]
             (is (= :mcp-auth-failed (:category (ex-data err))))
             (let [entries @(:mcp_evidence @session)]
               (is (= 2 (count entries)))
@@ -878,8 +879,8 @@
           (is (= 1 @token-hits))
           (let [futures (mapv (fn [n]
                                 (core/future
-                                  (try ((:executor tool) {:symbol (str "c" n)} nil)
-                                       (catch Object e e))))
+                                  (err/try* ((:executor tool) {:symbol (str "c" n)} nil)
+                                       (catch :all e e))))
                               [1 2 3 4 5])
                 results (mapv #(deref % 15000 :timeout) futures)]
             (is (every? string? results))
@@ -984,12 +985,12 @@
                  :fetch (fn [_] (throw (ex-info "keychain down" {})))
                  :erase (fn [_] nil)}
           requests (atom [])
-          err (try (make-session-with-mcp
+          err (err/try* (make-session-with-mcp
                      roots requests ["demo"]
                      (fn [_] {:status 200 :headers {} :body "{}"})
                      (fn [_] nil)
                      {:credential-store store})
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :auth-store-failed (:category (ex-data err)))))))
 
 (deftest env-token-records-environment-origin
@@ -1038,7 +1039,7 @@
         (is (some? out))
         (let [tool (profiles/registry-get
                      (get-in @session [:provider_profile :tool_registry]) "demo__quote")]
-          (try ((:executor tool) {:symbol "AAA"} nil) (catch Object _ nil)))
+          (err/try* ((:executor tool) {:symbol "AAA"} nil) (catch :all _ nil)))
         (is (= "mcp:demo" (get-in @seen [:opts :service-id])))
         (is (contains? (:opts @seen) :store))
         (is (= "https://api.example/reg" (get-in @seen [:descriptor :registration-url])))
@@ -1101,8 +1102,8 @@
         (is (= payload ((:call! server) "quote" {:symbol "AAA"})))
         ;; Only manifest-declared tools exist.
         (is (= :mcp-tool-not-declared
-               (:category (ex-data (try ((:call! server) "place_order" {})
-                                        (catch Object e e))))))
+               (:category (ex-data (err/try* ((:call! server) "place_order" {})
+                                        (catch :all e e))))))
         (let [entry (last ((:evidence server)))]
           (is (= "quote" (:tool entry)))
           (is (= :ok (:status entry)))
@@ -1119,7 +1120,7 @@
          :mcp_evidence (atom [])}))
 
 (defn- write-grant [roots id names]
-  {id {:manifest-digest (hash/sha256 (io/slurp (str (:project roots) "/" id "/mcp.edn")))
+  {id {:manifest-digest (text/sha256-hex (io/slurp (str (:project roots) "/" id "/mcp.edn")))
        :tools names}})
 
 (deftest write-tools-require-an-exact-host-grant-before-opening
@@ -1136,17 +1137,17 @@
                    {"demo" (assoc (get exact "demo") :manifest-digest "stale")}
                    {"demo" (assoc (get exact "demo") :tools #{"quote"})}
                    {"demo" (assoc (get exact "demo") :tools ["update"])}]]
-      (let [error (try (mcp/admit-servers! (bare-mcp-session) ["demo"]
+      (let [error (err/try* (mcp/admit-servers! (bare-mcp-session) ["demo"]
                                          (assoc opts :write-approvals grant))
-                       (catch Object error error))]
+                       (catch :all error error))]
         (is (= :mcp-write-approval-required (:category (ex-data error))))))
     (is (= [] @calls))
     (is (= [] @credentials))
     ;; The manifest's own approval-shaped field cannot grant authority.
     (write-manifest! (:project roots) "demo" (assoc manifest :write-approvals exact))
     (is (= :mcp-write-approval-required
-           (:category (ex-data (try (mcp/admit-servers! (bare-mcp-session) ["demo"] opts)
-                                    (catch Object error error))))))))
+           (:category (ex-data (err/try* (mcp/admit-servers! (bare-mcp-session) ["demo"] opts)
+                                    (catch :all error error))))))))
 
 (deftest exact-write-approval-registers-and-executes-declared-tools
   (doseq [tool-class [:write-tool :idempotent-tool]]
@@ -1183,8 +1184,8 @@
                            :body (call-echo request "updated")})
                         (fn [_] "tok"))]
     (is (= :mcp-write-approval-required
-           (:category (ex-data (try (mcp/open-server! "demo" opts)
-                                    (catch Object error error))))))
+           (:category (ex-data (err/try* (mcp/open-server! "demo" opts)
+                                    (catch :all error error))))))
     (is (= [] @calls))
     (let [server (mcp/open-server! "demo" (assoc opts :write-approvals (write-grant roots "demo" #{"update"})))]
       (try
@@ -1206,8 +1207,8 @@
                             (fn [options]
                               (swap! opened conj options)
                               (throw (ex-info "Server must not open" {})))]
-                (try (mcp/admit-servers! session ["read" "write"] opts)
-                     (catch Object error error)))]
+                (err/try* (mcp/admit-servers! session ["read" "write"] opts)
+                     (catch :all error error)))]
     (is (= :mcp-write-approval-required (:category (ex-data error))))
     (is (= [] @opened))
     (is (= [] @credentials))
@@ -1221,9 +1222,9 @@
                        (manifest-for "demo" "https://m.example/mcp"
                                      [(assoc (write-tool) :class tool-class :side-effects effects)]))
       (is (= :mcp-manifest-invalid
-             (:category (ex-data (try (mcp/open-server! "demo"
+             (:category (ex-data (err/try* (mcp/open-server! "demo"
                                        (base-opts roots (fn [_] nil) (fn [_] "tok")))
-                                      (catch Object error error)))))))))
+                                      (catch :all error error)))))))))
 
 (deftest make-session-forwards-explicit-mcp-write-approvals
   (let [roots (make-roots)
@@ -1236,7 +1237,7 @@
     (os/setenv "MCP_TEST_TOKEN" "write-admission-test-token")
     (try
       (is (= :mcp-write-approval-required
-             (:category (ex-data (try (agent/make-session options) (catch Object error error))))))
+             (:category (ex-data (err/try* (agent/make-session options) (catch :all error error))))))
       (let [session (agent/make-session
                       (assoc options :mcp_write_approvals (write-grant roots "demo" #{"update"})))]
         (try
@@ -1256,9 +1257,9 @@
               :list-dir (fn [_] ["shared" "fallback" "../invalid" "unreadable"])}]
     (is (= [{:id "shared" :revision "1" :description "project"
              :endpoint "https://p.example" :command nil :stdio false
-             :manifest-digest (hash/sha256 project) :root "project"}
+             :manifest-digest (text/sha256-hex project) :root "project"}
             {:id "fallback" :revision "3" :description "fallback"
              :endpoint nil :command ["server"] :stdio true
-             :manifest-digest (hash/sha256 fallback) :root "user"}]
+             :manifest-digest (text/sha256-hex fallback) :root "user"}]
            (mcp/discover opts)))
     (is (= [] (mcp/discover (assoc opts :list-dir nil))))))

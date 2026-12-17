@@ -1,5 +1,5 @@
 (ns attractor.conditional-schema-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (def operation-schema
   {:type "object"
@@ -33,5 +33,5 @@
         result (llm/stream-object "fixture/model" "perform action" operation-schema
                  {:client (llm/make-client {:providers {"fixture" adapter}})})]
     (is (= :no-object-generated
-           (try ((:object result)) :unexpected-success
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* ((:object result)) :unexpected-success
+                (catch :all e (:category (ex-data e))))))))

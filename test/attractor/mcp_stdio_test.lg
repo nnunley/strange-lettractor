@@ -5,7 +5,8 @@
             [json :as json]
             [io :as io]
             [os :as os]
-            [attractor.mcp-client :as mcp-client]))
+            [attractor.mcp-client :as mcp-client]
+            [attractor.rt.error :as err]))
 
 (def fixture-server (str (os/cwd) "/test/fixtures/mcp_stdio_server.py"))
 
@@ -25,8 +26,8 @@
    ;; our own rejection reply, which surfaces as a remote error. Either
    ;; way the echo never resolves into a fabricated success.
   (let [handle (open-stdio ["/bin/cat"] {:timeout-ms 300})
-        err (try (mcp-client/session-request! handle "ping" {})
-                 (catch Object e e))]
+        err (err/try* (mcp-client/session-request! handle "ping" {})
+                 (catch :all e e))]
     (try
       (is (contains? #{:mcp-remote-error :mcp-timeout} (:category (ex-data err))))
       (finally (mcp-client/close-session! handle)))))
@@ -49,8 +50,8 @@
 
 (deftest hung-server-times-out-and-cancels
   (let [handle (open-stdio ["/bin/sh" "-c" "read line; sleep 30"] {:timeout-ms 300})
-        err (try (mcp-client/session-request! handle "tools/list" {})
-                 (catch Object e e))]
+        err (err/try* (mcp-client/session-request! handle "tools/list" {})
+                 (catch :all e e))]
     (try
       (is (= :mcp-timeout (:category (ex-data err))))
       (finally (mcp-client/close-session! handle)))))
@@ -59,8 +60,8 @@
   (let [handle (open-stdio ["/bin/sh" "-c" "read line; sleep 30"]
                            {:timeout-ms 5000 :aborted? (fn [] true)})
         t0 (System/currentTimeMillis)
-        err (try (mcp-client/session-request! handle "tools/list" {})
-                 (catch Object e e))]
+        err (err/try* (mcp-client/session-request! handle "tools/list" {})
+                 (catch :all e e))]
     (try
       (is (= :mcp-cancelled (:category (ex-data err))))
       (is (< (- (System/currentTimeMillis) t0) 4000))
@@ -75,22 +76,22 @@
       (finally (mcp-client/close-session! handle)))))
 
 (deftest missing-command-fails-closed
-  (let [err (try (mcp-client/open-session {:command [] :timeout-ms 100})
-                 (catch Object e e))]
+  (let [err (err/try* (mcp-client/open-session {:command [] :timeout-ms 100})
+                 (catch :all e e))]
     (is (= :mcp-configuration (:category (ex-data err))))))
 
 (deftest dead-server-call-fails-unavailable
   (let [handle (open-stdio ["/bin/cat"])]
     (mcp-client/close-session! handle)
-    (let [err (try (mcp-client/session-request! handle "ping" {})
-                   (catch Object e e))]
+    (let [err (err/try* (mcp-client/session-request! handle "ping" {})
+                   (catch :all e e))]
       (is (= :mcp-unavailable (:category (ex-data err)))))))
 
 (deftest kill-mid-call-fails-fast-unavailable
   (let [handle (open-stdio ["/bin/sh" "-c" "read line; sleep 30"] {:timeout-ms 30000})
         fut (core/future
-              (try (mcp-client/session-request! handle "tools/list" {})
-                   (catch Object e e)))]
+              (err/try* (mcp-client/session-request! handle "tools/list" {})
+                   (catch :all e e)))]
     (core/sleep 500)
     (let [pid (mcp-client/server-pid handle 2000)]
       (is (pos? pid))
@@ -107,8 +108,8 @@
   (let [handle (open-stdio ["/bin/sh" "-c" "sleep 30 & wait"] {:timeout-ms 5000})
         sh-pid (mcp-client/server-pid handle 2000)
         children-of (fn [pid]
-                      (let [out (try (os/sh "/usr/bin/pgrep" "-P" (str pid))
-                                     (catch Object _ {:exit 1}))]
+                      (let [out (err/try* (os/sh "/usr/bin/pgrep" "-P" (str pid))
+                                     (catch :all _ {:exit 1}))]
                         (if (= 0 (:exit out)) (:out out) "")))]
     (try
       (is (pos? sh-pid))
@@ -126,9 +127,9 @@
   (let [handle (open-stdio ["/usr/bin/python3" fixture-server] {:timeout-ms 8000})
         run (fn [symbol]
               (core/future
-                (try (mcp-client/session-request!
+                (err/try* (mcp-client/session-request!
                        handle "tools/call" {:name "quote" :arguments {:symbol symbol}})
-                     (catch Object e e))))]
+                     (catch :all e e))))]
     (try
       (let [results (mapv #(deref % 15000 :timeout) (mapv run ["a" "b" "c" "d" "e"]))]
         (is (= 5 (count results)))
@@ -146,10 +147,10 @@
       (is (= first-close second-close)))))
 
 (deftest spawn-failure-maps-to-unavailable
-  (let [err (try (mcp-client/open-session
+  (let [err (err/try* (mcp-client/open-session
                    {:command ["x"]
                     :open-transport (fn [_] (throw (ex-info "boom" {})))})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :mcp-unavailable (:category (ex-data err))))
     (is (= :spawn-failed (:reason (ex-data err))))))
 

@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [clojure.core :as core]
             [json :as json]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 ;; ============================================================================
 ;; SCN-ULLM-CLIENT: Client Construction, Configuration, Routing, Middleware
@@ -23,7 +24,7 @@
       (is (contains? (:providers client) "test2"))))
   (testing "Missing default provider throws configuration error"
     (let [adapter (llm/make-adapter "test" (fn [_] {:text "x"}) (fn [_] []))]
-      (is (thrown? Object
+      (is (err/thrown-any?
                    (llm/make-client
                      {:providers {"test" adapter}
                       :default_provider "nonexistent"}))))))
@@ -269,14 +270,14 @@
 ;; SCN-ULLM-HIGHLEVEL SCENARIO: prompt-vs-messages exclusivity
 (deftest prompt_vs_messages_exclusivity_errors
   (testing "generate raises error when both prompt and messages given"
-    (is (thrown? Object
+    (is (err/thrown-any?
                  (llm/generate "test" "prompt" {:messages [{:role :user :content "x"}]
                                                 :mock_handler (fn [_] {:text "x" :usage {}})}))))
   (testing "generate raises error when neither prompt nor messages given"
-    (is (thrown? Object
+    (is (err/thrown-any?
                  (llm/generate "test" nil {:mock_handler (fn [_] {:text "x" :usage {}})}))))
   (testing "stream raises similar errors"
-    (is (thrown? Object
+    (is (err/thrown-any?
                  (llm/stream "test" "prompt" {:messages [{:role :user :content "x"}]
                                               :mock_handler (fn [_] [])})))))
 
@@ -302,7 +303,7 @@
                     (fn [_] {:text "not valid json {" :usage {}})
                     (fn [_] []))
           client (llm/make-client {:providers {"test" adapter} :default_provider "test"})]
-      (is (thrown? Object
+      (is (err/thrown-any?
                    (llm/generate-object "test" "prompt" schema {:client client})))))
   (testing "generate-object raises error on schema-invalid output"
     (let [schema {:type "object"
@@ -312,7 +313,7 @@
                     (fn [_] {:text "{\"age\": \"not-an-int\"}" :usage {}})
                     (fn [_] []))
           client (llm/make-client {:providers {"test" adapter} :default_provider "test"})]
-      (is (thrown? Object
+      (is (err/thrown-any?
                    (llm/generate-object "test" "prompt" schema {:client client}))))))
 
 ;; ============================================================================
@@ -559,9 +560,9 @@
              (:output (llm/generate-object "mock/m" "city?" schema {:mock_handler (fn [_] (reply text))})))
           (pr-str text)))
     (is (= :no-object-generated
-           (try (llm/generate-object "mock/m" "city?" schema {:mock_handler (fn [_] (reply "no json here"))})
+           (err/try* (llm/generate-object "mock/m" "city?" schema {:mock_handler (fn [_] (reply "no json here"))})
                 nil
-                (catch Object e (:category (ex-data e))))))))
+                (catch :all e (:category (ex-data e))))))))
 
 ;; SCN-ULLM-CLIENT COMPLETE
 ;; SCN-ULLM-HIGHLEVEL COMPLETE

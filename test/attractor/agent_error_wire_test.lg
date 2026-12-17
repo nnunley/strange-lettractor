@@ -13,7 +13,8 @@
             [attractor.execution :as execution]
             [attractor.llm :as llm]
             [attractor.profiles :as profiles]
-            [attractor.llm-contract-adapters-test :as wire]))
+            [attractor.llm-contract-adapters-test :as wire]
+            [attractor.rt.error :as err]))
 
 (def providers ["openai" "anthropic" "gemini"])
 
@@ -53,7 +54,7 @@
 (defn- kinds [events]
   (mapv :type (remove #(= :assistant_text_delta (:type %)) events)))
 
-(defn- caught [f] (try (f) nil (catch Object e e)))
+(defn- caught [f] (err/try* (f) nil (catch :all e e)))
 
 (deftest retryable-provider-failures-are-retried-and-the-turn-completes
   (wire/with-wire-server
@@ -145,6 +146,6 @@
                      :retry_policy {:max_retries 2 :base_delay 0 :jitter false}})]
       (try
         (with-redefs [llm/complete fail llm/stream fail llm/discover-context (fn [& _] nil)]
-          (try (agent/process-input! session "go") (catch Object _ nil)))
+          (err/try* (agent/process-input! session "go") (catch :all _ nil)))
         (is (= 3 @calls))
         (finally (agent/close-session! session))))))

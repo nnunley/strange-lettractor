@@ -1,6 +1,10 @@
 (ns attractor.interviewer
-  (:require [clojure.string :as str] [clojure.core :as core] [async :as async]
-            [term :as term]))
+  (:require [clojure.string :as str] [clojure.core :as core]
+            [attractor.rt.term :as rterm]
+            [attractor.rt.error :as err]
+            [attractor.rt.io :as rio]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 ;; Question types
 (def question-types
@@ -103,7 +107,7 @@
   ;; contracts are repaired: https://github.com/nooga/let-go/issues/824.
   (loop []
     (when-not (compare-and-set! claim-lock false true)
-      (sleep 1)
+      (scope/sleep 1)
       (recur)))
   (try
     (let [answers @answers-atom]
@@ -171,15 +175,15 @@
   "Start a reader future over `read-fn` (default core/read-line) and return
    the channel it feeds: strings per line, closed at EOF."
   [& [read-fn]]
-  (let [lines (async/chan 64) read (or read-fn (fn [] (read-line)))]
-    (core/future
-      (try
+  (let [lines (wait/chan 64) read (or read-fn (fn [] (rio/read-line)))]
+    (scope/future
+      (err/try*
         (loop []
           (let [line (read)]
             (if (nil? line)
-              (async/close! lines)
-              (do (async/>!! lines line) (recur)))))
-        (catch Object _ (async/close! lines))))
+              (wait/close! lines)
+              (do (wait/put!! lines line) (recur)))))
+        (catch :all _ (wait/close! lines))))
     lines))
 
 (def ^:private stdin-lines (atom nil))
@@ -187,17 +191,17 @@
   (or @stdin-lines (swap! stdin-lines (fn [existing] (or existing (start-line-source!))))))
 
 (defn- drain-stale! [lines]
-  (loop [] (when (some? (async/poll! lines)) (recur))))
+  (loop [] (when (some? (wait/poll! lines)) (recur))))
 
 (defn- take-line
   "One of {:line s}, {:eof true} or {:timeout true}."
   [lines timeout-seconds]
   (if timeout-seconds
-    (let [[value port] (async/alts! [lines (async/timeout (long (* 1000.0 (double timeout-seconds))))])]
+    (let [[value port] (wait/alts! [lines (wait/timeout (long (* 1000.0 (double timeout-seconds))))])]
       (cond (not= port lines) {:timeout true}
             (nil? value) {:eof true}
             :else {:line value}))
-    (let [value (async/<!! lines)]
+    (let [value (wait/take!! lines)]
       (if (nil? value) {:eof true} {:line value}))))
 
 (defn- console-answer [question input]
@@ -235,7 +239,7 @@
         (print "> "))
       (when (:timeout_seconds question)
         (print (str "(" (:timeout_seconds question) "s) ")))
-      (term/flush)
+      (rterm/flush)
       (let [input (take-line source (:timeout_seconds question))]
         (when (:timeout input)
           (reset! timedout true)

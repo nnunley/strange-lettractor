@@ -1,0 +1,20 @@
+(ns attractor.rt.impl.lg.wait
+  "let-go implementation behind attractor.rt.wait: pass-through to core
+   deref and the async channel natives. Natives are called through their
+   vars, never captured, so tests that redefine core/deref still intercept
+   it. Native timed deref already ignores the caller's cancellation."
+  (:refer-clojure :exclude [deref chan close!])
+  (:require [clojure.core :as core]
+            [async :as async]))
+
+(def id :lg)
+
+(defn deref [ref timeout-ms default] (core/deref ref timeout-ms default))
+(defn chan ([] (async/chan)) ([n] (async/chan n)))
+(defn offer! [ch v] (async/offer! ch v))
+(defn poll! [ch] (async/poll! ch))
+(defn put!! [ch v] (async/>!! ch v))
+(defn take!! [ch] (async/<!! ch))
+(defn alts! [chs] (async/alts! chs))
+(defn timeout [ms] (async/timeout ms))
+(defn close! [ch] (async/close! ch))

@@ -1,6 +1,8 @@
 (ns attractor.development-planner
-  (:require [clojure.string :as str] [json :as json]
-            [attractor.llm :as llm]))
+  (:require [clojure.string :as str] [attractor.rt.json :as rjson]
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]))
 
 (defn- reject! [reason]
   (throw (ex-info (str "Development planner: " (name reason))
@@ -15,7 +17,7 @@
   "Measures serialized message and response-format content. Provider framing and
    generated output must fit the separately configured reserve."
   [prompt schema counter]
-  (measured (json/write-json
+  (measured (rjson/write
               {:messages [{:role :user :content prompt}]
                :response_format {:type "json_schema" :json_schema schema :strict true}})
             counter))
@@ -45,13 +47,13 @@
        "with concrete acceptance checks and sufficient source context. Preserve coverage of every "
        "requirement ID. A split must reduce oversized packets. Summaries are lossy planning aids; "
        "do not invent missing facts. Return JSON matching the supplied schema.\nInput:\n"
-       (json/write-json input)))
+       (rjson/write input)))
 
 (defn- checked-options [options]
   (let [window (:context_window options) reserve (:reserve_tokens options)
         output (get options :max_output_tokens 1024)
         notes (get options :max_notes_tokens 512) calls (get options :max_calls 32)
-        counter (get options :count_tokens #(count (bytes %)))]
+        counter (get options :count_tokens #(count (text/utf8-bytes %)))]
     (when-not (and (integer? window) (pos? window) (integer? reserve)
                   (pos? reserve) (< reserve window)
                   (integer? output) (pos? output) (<= output reserve))
@@ -92,8 +94,8 @@
                      (when-not (fits? input schema) (reject! :planner-input-too-large))
                      (when (>= @calls (:max_calls options)) (reject! :planner-call-limit))
                      (swap! calls inc)
-                     (let [result (try (llm/generate-object model (prompt input) schema native-options)
-                                       (catch Object e (check-cancel!) (throw e)))]
+                     (let [result (err/try* (llm/generate-object model (prompt input) schema native-options)
+                                       (catch :all e (check-cancel!) (throw e)))]
                        (check-cancel!)
                        (:output result)))
             decision

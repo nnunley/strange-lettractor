@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]] [clojure.core :as core]
             [async :as async] [attractor.hub :as hub]
             [attractor.agent :as agent] [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; SCN-HUB-AGENT-OWNERSHIP: real agent sessions, in-process transport seam.
 (defn- options [complete]
@@ -114,8 +115,8 @@
         (let [client (:value (req h :client/attach {})) id (open-session h)
               _ (deref (:completion (submit h id "rollover")) 3000 nil)
               fresh (:value (req h :client/attach {})) cursor (:cursor fresh)
-              category (fn [c] (try (hub/events-since h (:client_id client) c) nil
-                                   (catch Object e (:category (ex-data e)))))]
+              category (fn [c] (err/try* (hub/events-since h (:client_id client) c) nil
+                                   (catch :all e (:category (ex-data e)))))]
           (is (= :cursor-expired (category 0)))
           (is (= :invalid-cursor (category -1)))
           (is (= :invalid-cursor (category (inc cursor))))
@@ -262,8 +263,8 @@
 
 (deftest startup-errors-and-malformed-requests-are-data
   (with-redefs [core/future* (fn [_] (throw (ex-info "launch failed" {:category :launch-failed})))]
-    (is (= :launch-failed (try (hub/start! (options answer)) nil
-                              (catch Object e (:category (ex-data e)))))))
+    (is (= :launch-failed (err/try* (hub/start! (options answer)) nil
+                              (catch :all e (:category (ex-data e)))))))
   (let [h (hub/start! (options answer))]
     (try
       (doseq [request [nil "invalid" [] {:id "bad" :op "session/open"}]]
@@ -301,8 +302,8 @@
   (doseq [opts [{:event_capacity 0} {:mailbox_capacity -1} {:event_capacity false}]]
     (let [created (atom nil)]
       (try
-        (is (= :invalid-capacity (try (reset! created (hub/start! opts)) nil
-                                     (catch Object e (:category (ex-data e))))))
+        (is (= :invalid-capacity (err/try* (reset! created (hub/start! opts)) nil
+                                     (catch :all e (:category (ex-data e))))))
         (finally (when @created (stop @created)))))))
 
 (deftest cancellation-linearizes-with-final-result-publication

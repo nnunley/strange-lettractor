@@ -11,7 +11,8 @@
             [attractor.agent :as agent]
             [attractor.execution :as execution]
             [attractor.llm :as llm]
-            [attractor.llm-contract-adapters-test :as wire]))
+            [attractor.llm-contract-adapters-test :as wire]
+            [attractor.rt.error :as err]))
 
 (def providers ["openai" "anthropic" "gemini"])
 
@@ -91,8 +92,8 @@
                     (is (nil? (get @(:tool_registry (:provider_profile @grandchild)) "spawn_agent"))
                         "no subagent tools at the depth limit")
                     (is (= :subagent-depth-limit
-                           (:category (ex-data (try (agent/spawn-subagent! grandchild {"task" "too deep"}) nil
-                                                    (catch Object e e))))))))
+                           (:category (ex-data (err/try* (agent/spawn-subagent! grandchild {"task" "too deep"}) nil
+                                                    (catch :all e e))))))))
                 (testing "closing the parent closes the child"
                   (agent/close-session! parent)
                   (is (= :closed (:state @child)))

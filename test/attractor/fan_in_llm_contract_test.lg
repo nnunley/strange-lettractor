@@ -8,7 +8,8 @@
             [attractor.llm :as llm]
             [attractor.handlers :as handlers]
             [attractor.interviewer :as interviewer]
-            [attractor.context :as context]))
+            [attractor.context :as context]
+            [attractor.rt.error :as err]))
 
 (defn response [text]
   {:provider "memory"
@@ -39,7 +40,7 @@
    :cancelled? (fn [] false)})
 
 (defn thrown [operation]
-  (try (operation) nil (catch Object error error)))
+  (err/try* (operation) nil (catch :all error error)))
 
 (deftest adapter-sends-one-strict-object-request-and-selects-against-heuristic
   (let [{:keys [rank requests]} (memory-ranker "{\"candidate_index\":2}" {})]
@@ -304,8 +305,8 @@
           rank (ranker/make-ranker {:client client :model "memory/model"})]
       (is (= true (deref sibling-entered 1000 false)))
       (try
-        (let [result (try {:selection (rank request)}
-                          (catch Object error {:error error}))]
+        (let [result (err/try* {:selection (rank request)}
+                          (catch :all error {:error error}))]
           (if throws?
             (is (identical? original (:error result)))
             (is (= 0 (:selection result)))))

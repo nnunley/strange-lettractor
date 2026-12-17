@@ -1,6 +1,7 @@
 (ns attractor.execution-stdin-test
   (:require [clojure.test :refer [deftest is]] [attractor.execution :as execution]
-            [clojure.string :as str] [io :as io] [os :as os]))
+            [clojure.string :as str] [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 
 (deftest stdin-byte-exact-and-compound-command
   (let [env (execution/make-local-environment {:env_policy :none})
@@ -50,13 +51,13 @@
             (is (= "literal $():/\npayload" (:stdout result))))))
       (capture-temp
         (fn []
-          (is (try ((:exec_command_stdin env) "/bin/cat" 1000 nil {"INVALID-KEY" "bad"} "input")
-                   false (catch Object _ true)))))
+          (is (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil {"INVALID-KEY" "bad"} "input")
+                   false (catch :all _ true)))))
       (capture-temp
         (fn []
           (with-redefs [io/spit (fn [& _] (throw (ex-info "injected write failure" {})))]
-            (is (try ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input")
-                     false (catch Object _ true))))))
+            (is (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input")
+                     false (catch :all _ true))))))
       ((:cleanup env))
       (capture-temp
         (fn [] (is (= 130 (:exit_code ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input"))))))
@@ -105,37 +106,37 @@
                            (let [result (apply original args)]
                              (if (= "/bin/rm" (first args)) (assoc result :exit 1 :err "injected cleanup failure") result)))]
         (is (= :stdin-temp-cleanup
-               (try ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
-                    (catch Object e (:category (ex-data e))))))
-        (let [error (try ((:exec_command_stdin env) "printf output; printf diagnostic >&2; exit 7" 1000 nil nil "input") nil
-                         (catch Object e (ex-data e)))]
+               (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
+                    (catch :all e (:category (ex-data e))))))
+        (let [error (err/try* ((:exec_command_stdin env) "printf output; printf diagnostic >&2; exit 7" 1000 nil nil "input") nil
+                         (catch :all e (ex-data e)))]
           (is (= :stdin-temp-cleanup (:category error)))
           (is (= 7 (get-in error [:command_result :exit_code])))
           (is (= "output" (get-in error [:command_result :stdout])))
           (is (str/includes? (get-in error [:command_result :stderr] "") "diagnostic")))
-        (let [error (try ((:exec_command_stdin env) "printf partial; /bin/sleep 2" 500 nil nil "input") nil
-                         (catch Object e (ex-data e)))]
+        (let [error (err/try* ((:exec_command_stdin env) "printf partial; /bin/sleep 2" 500 nil nil "input") nil
+                         (catch :all e (ex-data e)))]
           (is (= 124 (get-in error [:command_result :exit_code])))
           (is (true? (get-in error [:command_result :timed_out])))
           (is (= "partial" (get-in error [:command_result :stdout]))))
         (let [closed (execution/make-local-environment)]
           ((:cleanup closed))
-          (let [error (try ((:exec_command_stdin closed) "/bin/cat" 1000 nil nil "input") nil
-                           (catch Object e (ex-data e)))]
+          (let [error (err/try* ((:exec_command_stdin closed) "/bin/cat" 1000 nil nil "input") nil
+                           (catch :all e (ex-data e)))]
             (is (= 130 (get-in error [:command_result :exit_code])))
             (is (true? (get-in error [:command_result :cancelled])))))
-        (let [error (try ((:exec_command_stdin env) "/bin/cat" 1000 nil {"BAD-KEY" "x"} "input") nil
-                         (catch Object e (ex-data e)))]
+        (let [error (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil {"BAD-KEY" "x"} "input") nil
+                         (catch :all e (ex-data e)))]
           (is (= :invalid-environment-variable (:category error)))
           (is (some? (:stdin_cleanup error))))
         (with-redefs [io/spit (fn [& _] (throw (ex-info "write failed" {:category :test-write-error})))]
-          (let [error (try ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
-                           (catch Object e e))]
+          (let [error (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
+                           (catch :all e e))]
             (is (= "write failed" (ex-message error)))
             (is (= :test-write-error (:category (ex-data error))))
             (is (some? (:stdin_cleanup (ex-data error)))))))
-      (is (try ((:exec_command_stdin env) "/bin/cat" 1000 nil nil {:not "string"}) false
-               (catch Object _ true)))
+      (is (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil nil {:not "string"}) false
+               (catch :all _ true)))
       (finally ((:cleanup env))))))
 
 (deftest stdin-file-creation-failure-removes-private-directory
@@ -148,8 +149,8 @@
                                (when (= "/usr/bin/mktemp" (first args)) (reset! directory (str/trim (:out result))))
                                result)))]
         (is (= :stdin-temp-create
-               (try ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
-                    (catch Object e (:category (ex-data e)))))))
+               (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
+                    (catch :all e (:category (ex-data e)))))))
       (is (some? @directory)) (is (nil? (os/stat @directory)))
       (finally ((:cleanup env))))))
 
@@ -164,8 +165,8 @@
                              (if (= "/bin/rm" (first args))
                                (throw (ex-info "cleanup threw" {:category :secondary})) result)))
                     io/spit (fn [& _] (throw (ex-info "primary write" {:category :primary})))]
-        (let [error (try ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
-                         (catch Object e e))]
+        (let [error (err/try* ((:exec_command_stdin env) "/bin/cat" 1000 nil nil "input") nil
+                         (catch :all e e))]
           (is (= :primary (:category (ex-data error))))
           (is (= "primary write" (ex-message error)))
           (is (some? (:stdin_cleanup (ex-data error))))

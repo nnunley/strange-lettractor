@@ -1,9 +1,13 @@
 (ns attractor.execution
   (:require [clojure.string :as str]
             [clojure.core :as core]
-            [io :as io]
-            [os :as os]
-            [attractor.patch :as patch]))
+            [attractor.rt.env :as env]
+            [attractor.rt.proc :as proc]
+            [attractor.patch :as patch]
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.scope :as scope]))
 
 (defn make-environment
   "Construct an execution environment from caller-owned operations.
@@ -33,8 +37,8 @@
   [operations]
   (merge {:initialize (fn [] nil)
           :cleanup (fn [] nil)
-          :working_directory (fn [] (os/cwd))
-          :platform (fn [] (os/os-name))
+          :working_directory (fn [] (env/cwd))
+          :platform (fn [] (fs/os-name))
           :os_version (fn [] "")}
          operations))
 
@@ -77,7 +81,7 @@
   ;; up to 48 bytes. Preserve those raw bytes, then select exactly the first
   ;; 12 bytes before inspecting fixed signature offsets (not rune offsets).
   ;; This identifies formats, not image validity or model format support.
-  (let [prefix (vec (take 12 (bytes (subs raw 0 (min 12 (count raw))))))
+  (let [prefix (vec (take 12 (text/utf8-bytes (subs raw 0 (min 12 (count raw))))))
         starts? (fn [signature]
                   (and (>= (count prefix) (count signature))
                        (= signature (subvec prefix 0 (count signature)))))]
@@ -91,10 +95,10 @@
       :else nil)))
 
 (defn- read-local-file [path offset limit]
-  (let [raw (io/slurp path)]
+  (let [raw (fs/slurp path)]
     (if-let [media-type (image-media-type raw)]
       {:content (str "Image file (" media-type ").")
-       :image_base64 (base64-encode raw)
+       :image_base64 (text/base64-encode raw)
        :image_media_type media-type}
       (do
         ;; Match capture/valid-source: decoding and re-encoding must preserve
@@ -133,18 +137,18 @@
             name (if (str/blank? relative)
                    entry
                    (child-path relative entry))
-            stat (os/stat absolute)
+            stat (fs/stat absolute)
             item {:name name :is_dir (:dir? stat) :size (:size stat)}]
         (if (and (:dir? stat) (> depth 1))
           (cons item (list-directory-tree absolute name (dec depth)))
           [item])))
-    (sort (os/ls root))))
+    (sort (fs/ls root))))
 
 (defn- symbolic-link? [path]
-  (= 0 (:exit (os/sh "/bin/test" "-L" path))))
+  (= 0 (:exit (proc/sh "/bin/test" "-L" path))))
 
 (defn- walk-files [root relative]
-  (let [stat (when-not (symbolic-link? root) (os/stat root))]
+  (let [stat (when-not (symbolic-link? root) (fs/stat root))]
     (when (nil? stat)
       (when (str/blank? relative)
         (throw (ex-info (str "Search path does not exist: " root)
@@ -158,7 +162,7 @@
                       (if (str/blank? relative)
                         entry
                         (child-path relative entry))))
-        (sort (os/ls root)))
+        (sort (fs/ls root)))
       :else [[root (if (str/blank? relative) (:name stat) relative)]])))
 
 (defn- regex-quoted-character [character]
@@ -221,11 +225,11 @@
           pattern (if rooted
                     (subs pattern 1)
                     pattern)]
-      (try
+      (err/try*
         {:negated negated
          :match_path (or rooted (str/includes? pattern "/"))
          :regex (re-pattern (glob-regex-source pattern))}
-        (catch Object error
+        (catch :all error
           (throw (ex-info (str "Invalid grep glob: " error)
                           {:category :grep-failed
                            :glob_filter glob-filter})))))))
@@ -250,25 +254,12 @@
 
 (defn- displayed-search-path [root requested-path relative]
   (let [requested (str/replace (or requested-path ".") #"^\./" "")
-        root-stat (os/stat root)]
+        root-stat (fs/stat root)]
     (if (:dir? root-stat)
       (displayed-glob-path requested relative)
       (if (or (= requested ".") (str/blank? requested))
         relative
         requested))))
-
-(defn- numeric-modification-time [path]
-  (let [result (if (= "darwin" (os/os-name))
-                 (os/sh "/usr/bin/stat" "-f" "%m" "--" path)
-                 (os/sh "/usr/bin/stat" "-c" "%Y" "--" path))
-        value (when (= 0 (:exit result))
-                (parse-long (str/trim (:out result))))]
-    (when (nil? value)
-      (throw (ex-info (str "Could not read modification time for " path)
-                      {:category :file-stat-failed
-                       :path path
-                       :exit_code (:exit result)})))
-    value))
 
 (defn- native-glob [root requested-path pattern]
   (let [compiled (compile-glob-filter pattern)]
@@ -278,14 +269,10 @@
     (->> (walk-files root "")
          (filter (fn [[_ relative]] (glob-includes? compiled relative)))
          (map (fn [[absolute relative]]
-                (let [stat (os/stat absolute)]
-                  {:path (displayed-search-path root requested-path relative)
-                   ;; Epoch seconds keep ordering correct across UTC offset
-                   ;; changes; the formatted nanosecond timestamp breaks ties
-                   ;; for files modified within the same second.
-                   :mod_time [(numeric-modification-time absolute)
-                              (:mod-time stat)]})))
-         ;; Newest first; equal modification times fall back to ascending path.
+                {:path (displayed-search-path root requested-path relative)
+                 :mod_time (:mtime-ns (fs/stat absolute))}))
+         ;; Newest first by epoch nanoseconds; equal times fall back to
+         ;; ascending path.
          (sort (fn [a b]
                  (let [by-time (compare (:mod_time b) (:mod_time a))]
                    (if (zero? by-time)
@@ -298,9 +285,9 @@
   [root requested-path pattern case-insensitive glob-filter max-results
    output-mode]
   (let [regex
-        (try
+        (err/try*
           (re-pattern (str (when case-insensitive "(?i)") pattern))
-          (catch Object error
+          (catch :all error
             (throw (ex-info (str "Invalid grep pattern: " error)
                             {:category :grep-failed :pattern pattern}))))
         compiled-glob (compile-glob-filter glob-filter)
@@ -317,7 +304,7 @@
                    (fn [index line]
                      (when (re-find regex line)
                          {:line_number (inc index) :content line}))
-                     (str/split (io/slurp absolute) #"\r?\n")))})))
+                     (str/split (fs/slurp absolute) #"\r?\n")))})))
           (walk-files root ""))
         results
         (case output-mode
@@ -483,7 +470,7 @@
    deadlines and cleanup ownership are preserved."
   [& [opts]]
   (let [options (or opts {})
-        working-dir (or (:working_dir options) (os/cwd))
+        working-dir (or (:working_dir options) (env/cwd))
         default-timeout (max 1 (or (:default_command_timeout_ms options) 10000))
         max-timeout (max 1 (or (:max_command_timeout_ms options) 600000))
         raw-env-policy (or (:env_policy options) :filtered)
@@ -509,7 +496,7 @@
         (fn []
           (loop []
             (when-not (compare-and-set! control-lock false true)
-              (core/sleep 1)
+              (scope/sleep 1)
               (recur))))
         with-control-lock
         (fn [operation]
@@ -527,8 +514,8 @@
                           (min max-timeout (max 1 (or timeout-ms default-timeout))))
                 command-id (str environment-id "-" started "-"
                                 (swap! command-counter inc))
-                timeout-marker (str (os/temp-dir) "/lettractor-timeout-" command-id)
-                cancel-marker (str (os/temp-dir) "/lettractor-cancel-" command-id)
+                timeout-marker (str (fs/temp-dir) "/lettractor-timeout-" command-id)
+                cancel-marker (str (fs/temp-dir) "/lettractor-cancel-" command-id)
                 explicit-environment (or env-vars {})
                 _ (doseq [[key _] explicit-environment]
                     (when (nil? (re-matches #"[A-Za-z_][A-Za-z0-9_]*"
@@ -554,7 +541,7 @@
                :duration_ms 0}
               (try
                 (let [result
-                      (apply os/sh
+                      (apply proc/sh
                              ;; Privileged mode suppresses BASH_ENV, ENV,
                              ;; inherited functions, and startup-option imports
                              ;; before the wrapper has sanitized the child env.
@@ -565,8 +552,8 @@
                                       (str command) timeout-marker cancel-marker
                                       env-policy]
                                      environment-args))
-                      timed-out (some? (os/stat timeout-marker))
-                      cancelled (some? (os/stat cancel-marker))
+                      timed-out (some? (fs/stat timeout-marker))
+                      cancelled (some? (fs/stat cancel-marker))
                       duration (- (System/currentTimeMillis) started)
                       timeout-message
                       (str "[ERROR: Command timed out after " timeout
@@ -592,13 +579,13 @@
                 (finally
                   (with-control-lock
                     (fn [] (swap! active-commands dissoc command-id)))
-                  (os/sh "rm" "-f" timeout-marker)
-                  (os/sh "rm" "-f" cancel-marker))))))
+                  (proc/sh "rm" "-f" timeout-marker)
+                  (proc/sh "rm" "-f" cancel-marker))))))
         exec-command-stdin
         (fn [command timeout-ms requested-dir env-vars input]
           (when-not (string? input)
             (throw (ex-info "Command stdin must be a string" {:category :invalid-command-stdin})))
-          (let [created (os/sh "/usr/bin/mktemp" "-d" (str (os/temp-dir) "/lettractor-stdin.XXXXXXXX"))]
+          (let [created (proc/sh "/usr/bin/mktemp" "-d" (str (fs/temp-dir) "/lettractor-stdin.XXXXXXXX"))]
             (when-not (= 0 (:exit created))
               (throw (ex-info "Unable to create private stdin directory" {:category :stdin-temp-create :stderr (:err created)})))
             (let [directory (str/trim (:out created))
@@ -606,23 +593,23 @@
                   primary-error (atom nil)
                   command-result (atom nil)
                   remove-owned (fn [& args]
-                                 (try (apply os/sh args)
-                                      (catch Object error {:exit -1 :error (ex-message error)
+                                 (err/try* (apply proc/sh args)
+                                      (catch :all error {:exit -1 :error (ex-message error)
                                                            :data (ex-data error)})))]
-              (try
-                (let [file-result (os/sh "/usr/bin/mktemp" (str directory "/input.XXXXXXXX"))]
+              (err/try*
+                (let [file-result (proc/sh "/usr/bin/mktemp" (str directory "/input.XXXXXXXX"))]
                   (when-not (= 0 (:exit file-result))
                     (throw (ex-info "Unable to create private stdin file" {:category :stdin-temp-create :stderr (:err file-result)})))
                   (reset! payload (str/trim (:out file-result)))
                   ;; mktemp creates the directory/file exclusively with 0700/0600.
                   ;; spit opens the existing file without widening its permissions.
-                  (io/spit @payload input)
+                  (fs/spit @payload input)
                   (reset! command-result
                     (exec-command
                       (str "/bin/bash --noprofile --norc -p -c " (shell-quote command)
                            " < " (shell-quote @payload))
                       timeout-ms requested-dir env-vars)))
-                (catch Object error (reset! primary-error error) (throw error))
+                (catch :all error (reset! primary-error error) (throw error))
                 (finally
                   (let [remove-result (when @payload (remove-owned "/bin/rm" "-f" "--" @payload))
                         directory-result (remove-owned "/bin/rmdir" "--" directory)
@@ -644,9 +631,9 @@
                       (doseq [scope scopes]
                         (reset! (:closed scope) true)
                         (doseq [[command-id marker] @(:active_commands scope)]
-                          (try
-                            (io/spit marker "")
-                            (catch Object error
+                          (err/try*
+                            (fs/spit marker "")
+                            (catch :all error
                               (swap! signal-errors conj
                                      {:command_id command-id :error (str error)})))))
                       scopes)))
@@ -656,7 +643,7 @@
             (loop []
               (when (and (seq (remaining-commands))
                          (< (System/currentTimeMillis) deadline))
-                (core/sleep 10)
+                (scope/sleep 10)
                 (recur)))
             (let [remaining (remaining-commands)]
               (when (or (seq @signal-errors) (seq remaining))
@@ -721,11 +708,11 @@
            (assoc options
                   :working_dir (path-for directory)
                   :_lifecycle lifecycle)))
-       :platform (fn [] (os/os-name))
-       :os_version (fn [] (str (os/os-name) "/" (os/arch)))
+       :platform (fn [] (fs/os-name))
+       :os_version (fn [] (str (fs/os-name) "/" (fs/arch)))
        :inspect_command
        (fn [command]
-         (let [result (os/sh "/bin/bash" "-c"
+         (let [result (proc/sh "/bin/bash" "-c"
                              "cd \"$1\" && eval \"$2\""
                              "lettractor-inspect" working-dir command)]
            {:exit_code (:exit result)
@@ -737,19 +724,19 @@
        ;; Preserve direct local read_file and consumers' overrides while
        ;; keeping profile tools from formatting this reader's results again.
        :read_file_format :tool
-       :read_text (fn [path] (io/slurp (path-for path)))
+       :read_text (fn [path] (fs/slurp (path-for path)))
        :write_file
        (fn [path content]
          (let [resolved (path-for path)]
-           (when-let [parent (parent-path resolved)] (io/mkdir parent))
-           (io/spit resolved content)
+           (when-let [parent (parent-path resolved)] (fs/mkdirs parent))
+           (fs/spit resolved content)
            nil))
-       :file_exists (fn [path] (some? (os/stat (path-for path))))
+       :file_exists (fn [path] (some? (fs/stat (path-for path))))
        :apply_patch (fn [patch-text] (patch/apply-patch working-dir patch-text))
        :edit_file
        (fn [path old-string new-string replace-all]
          (let [resolved (path-for path)
-               content (io/slurp resolved)
+               content (fs/slurp resolved)
                matches (occurrence-count content old-string)]
            (when (= matches 0)
              (throw (ex-info "old_string was not found"
@@ -758,7 +745,7 @@
              (throw (ex-info "old_string is not unique; provide more context or set replace_all"
                              {:category :edit-not-unique :matches matches
                               :path resolved})))
-           (io/spit resolved
+           (fs/spit resolved
                     (if replace-all
                       (str/replace content old-string new-string)
                       (str/replace-first content old-string new-string)))
@@ -829,9 +816,9 @@
                   :cancelled (:cancelled result)})))))
        :glob
        (fn [pattern path]
-         (try
+         (err/try*
            (native-glob (path-for (or path ".")) path pattern)
-           (catch Object error
+           (catch :all error
              (throw
                (ex-info
                  (str "glob failed: " error)

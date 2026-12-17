@@ -1,7 +1,8 @@
 (ns attractor.schema-recursion-contract-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.string :as str]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (deftest non-descending-reference-cycles-reject-the-whole-validation
   (doseq [schema [{:$ref "#"}
@@ -52,6 +53,6 @@
     (doseq [invoke [(fn [] (llm/generate-object "fixture/model" "object" schema {:client client}))
                     (fn [] ((:object (llm/stream-object "fixture/model" "object" schema
                                        {:client client}))))]]
-      (let [error (try (invoke) nil (catch Object e e))]
+      (let [error (err/try* (invoke) nil (catch :all e e))]
         (is (= :no-object-generated (:category (ex-data error))))
         (is (str/includes? (:reason (ex-data error)) "Cyclic schema reference"))))))

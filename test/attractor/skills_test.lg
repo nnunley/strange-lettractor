@@ -2,13 +2,14 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [clojure.edn :as edn]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [io :as io]
             [os :as os]
             [attractor.skills :as skills]
             [attractor.agent :as agent]
             [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; ---------------------------------------------------------------------------
 ;; Fixture helpers: real temp skill roots on disk.
@@ -34,7 +35,7 @@
    :provenance {:author "test" :license "MIT" :source-url "https://example.invalid"}})
 
 (defn- files-with-digests [pairs]
-  (mapv (fn [[path content]] {:path path :sha256 (hash/sha256 content)}) pairs))
+  (mapv (fn [[path content]] {:path path :sha256 (text/sha256-hex content)}) pairs))
 
 (defn- make-roots []
   (let [base (fresh-dir "roots")]
@@ -42,12 +43,12 @@
      :user (str base "/user/.attractor/skills")}))
 
 (defn- access []
-  {:read-text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+  {:read-text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
    :file-exists (fn [path] (some? (os/stat path)))
    :list-dir (fn [path]
-               (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+               (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                               (os/ls path)))
-                    (catch Object _ [])))})
+                    (catch :all _ [])))})
 
 (defn- opts [roots & [extra]]
   (merge {:project-root (:project roots) :user-root (:user roots)
@@ -56,12 +57,12 @@
 (defn- journey-env []
   (execution/make-environment
     {:working_directory (fn [] "/repo")
-     :file_exists (fn [path] (some? (try (os/stat path) (catch Object _ nil))))
-     :read_text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+     :file_exists (fn [path] (some? (err/try* (os/stat path) (catch :all _ nil))))
+     :read_text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
      :list_directory (fn [path _depth]
-                       (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                       (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                                       (os/ls path)))
-                            (catch Object _ [])))
+                            (catch :all _ [])))
      :inspect_command (fn [_] {:exit_code 1 :stdout ""})}))
 
 ;; ---------------------------------------------------------------------------
@@ -74,7 +75,7 @@
         _ (write-skill! (:project roots) "demo"
                         (dissoc (manifest-for "demo" (files-with-digests pairs)) :description)
                         pairs)
-        err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
     (is (= :skill-manifest-invalid (:category (ex-data err))))))
 
 (deftest manifest-id-must-match-its-directory
@@ -82,16 +83,16 @@
         pairs [["SKILL.md" "Body."]]
         _ (write-skill! (:project roots) "demo"
                         (manifest-for "other" (files-with-digests pairs)) pairs)
-        err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
     (is (= :skill-id-mismatch (:category (ex-data err))))))
 
 (deftest manifest-rejects-absolute-and-parent-file-paths
   (doseq [bad ["/etc/passwd" "../escape.md" "a/../../b.md"]]
     (let [roots (make-roots)
           pairs [["SKILL.md" "Body."]]
-          files (conj (files-with-digests pairs) {:path bad :sha256 (hash/sha256 "x")})
+          files (conj (files-with-digests pairs) {:path bad :sha256 (text/sha256-hex "x")})
           _ (write-skill! (:project roots) "demo" (manifest-for "demo" files) pairs)
-          err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+          err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
       (is (= :skill-manifest-invalid (:category (ex-data err))) (str "path: " bad)))))
 
 (deftest manifest-requires-skill-md-entry
@@ -99,7 +100,7 @@
         pairs [["notes.md" "Only notes."]]
         _ (write-skill! (:project roots) "demo"
                         (manifest-for "demo" (files-with-digests pairs)) pairs)
-        err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
     (is (= :skill-manifest-invalid (:category (ex-data err))))))
 
 ;; ---------------------------------------------------------------------------
@@ -119,16 +120,16 @@
 
 (deftest unknown-skill-id-fails-closed
   (let [roots (make-roots)
-        err (try (skills/load-selected ["nope"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["nope"] (opts roots)) (catch :all e e))]
     (is (= :skill-not-found (:category (ex-data err))))
     (is (= "nope" (:skill_id (ex-data err))))))
 
 (deftest tampered-file-is-refused-by-digest
   (let [roots (make-roots)
         _ (write-skill! (:project roots) "demo"
-                        (manifest-for "demo" [{:path "SKILL.md" :sha256 (hash/sha256 "Original body.")}])
+                        (manifest-for "demo" [{:path "SKILL.md" :sha256 (text/sha256-hex "Original body.")}])
                         [["SKILL.md" "Tampered body."]])
-        err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
     (is (= :skill-digest-mismatch (:category (ex-data err))))))
 
 (deftest stray-files-outside-the-manifest-are-ignored
@@ -163,7 +164,7 @@
         _ (write-skill! (:user roots) "demo"
                         (manifest-for "demo" (files-with-digests [["SKILL.md" "User body."]]))
                         [["SKILL.md" "User body."]])
-        err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
     (is (= :skill-cross-root-conflict (:category (ex-data err))))
     (is (= "demo" (:skill_id (ex-data err))))))
 
@@ -173,8 +174,8 @@
         user-pairs [["SKILL.md" "User body."]]
         _ (write-skill! (:project roots) "demo" (manifest-for "demo" (files-with-digests proj-pairs)) proj-pairs)
         _ (write-skill! (:user roots) "demo" (manifest-for "demo" (files-with-digests user-pairs)) user-pairs)
-        proj-digest (hash/sha256 (pr-str (manifest-for "demo" (files-with-digests proj-pairs))))
-        user-digest (hash/sha256 (pr-str (manifest-for "demo" (files-with-digests user-pairs))))
+        proj-digest (text/sha256-hex (pr-str (manifest-for "demo" (files-with-digests proj-pairs))))
+        user-digest (text/sha256-hex (pr-str (manifest-for "demo" (files-with-digests user-pairs))))
         approvals {"demo" {:winning-root "user" :project-digest proj-digest :user-digest user-digest}}
         result (skills/load-selected ["demo"] (opts roots {:approvals approvals}))]
     (is (= "user" (:root (first (:loaded result)))))
@@ -190,7 +191,7 @@
                         (manifest-for "demo" (files-with-digests [["SKILL.md" "User body."]]))
                         [["SKILL.md" "User body."]])
         approvals {"demo" {:winning-root "user" :project-digest "stale" :user-digest "stale"}}
-        err (try (skills/load-selected ["demo"] (opts roots {:approvals approvals})) (catch Object e e))]
+        err (err/try* (skills/load-selected ["demo"] (opts roots {:approvals approvals})) (catch :all e e))]
     (is (= :skill-cross-root-conflict (:category (ex-data err))))))
 
 ;; ---------------------------------------------------------------------------
@@ -202,7 +203,7 @@
         big (apply str (repeat 9000 "b"))
         pairs [["SKILL.md" big]]
         _ (write-skill! (:project roots) "big" (manifest-for "big" (files-with-digests pairs)) pairs)
-        err (try (skills/load-selected ["big"] (opts roots)) (catch Object e e))]
+        err (err/try* (skills/load-selected ["big"] (opts roots)) (catch :all e e))]
     (is (= :skill-budget-exceeded (:category (ex-data err))))))
 
 (deftest total-budget-across-skills-is-enforced
@@ -210,7 +211,7 @@
         mk (fn [id n] (let [pairs [["SKILL.md" (apply str (repeat n "x"))]]]
                         (write-skill! (:project roots) id (manifest-for id (files-with-digests pairs)) pairs)))]
     (mk "s1" 7000) (mk "s2" 7000) (mk "s3" 7000)
-    (let [err (try (skills/load-selected ["s1" "s2" "s3"] (opts roots)) (catch Object e e))]
+    (let [err (err/try* (skills/load-selected ["s1" "s2" "s3"] (opts roots)) (catch :all e e))]
       (is (= :skill-budget-exceeded (:category (ex-data err)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -321,7 +322,7 @@
         o (opts roots {:read-text (fn [_] (swap! reads inc) nil)
                        :file-exists (fn [_] (swap! reads inc) false)})]
     (doseq [bad ["../x" "a/b" "UPPER" "has space" "" ".." "a\\b"]]
-      (let [err (try (skills/load-selected [bad] o) (catch Object e e))]
+      (let [err (err/try* (skills/load-selected [bad] o) (catch :all e e))]
         (is (= :skill-selection-invalid (:category (ex-data err))) (str "id: " bad))))
     (is (= 0 @reads))))
 
@@ -329,17 +330,17 @@
   (let [roots (make-roots)
         pairs [["SKILL.md" "Body."]]
         _ (write-skill! (:project roots) "demo" (manifest-for "demo" (files-with-digests pairs)) pairs)]
-    (let [err (try (skills/load-selected ["demo" "demo"] (opts roots)) (catch Object e e))]
+    (let [err (err/try* (skills/load-selected ["demo" "demo"] (opts roots)) (catch :all e e))]
       (is (= :skill-selection-invalid (:category (ex-data err)))))
-    (let [err (try (skills/load-selected [] (opts roots)) (catch Object e e))]
+    (let [err (err/try* (skills/load-selected [] (opts roots)) (catch :all e e))]
       (is (= :skill-selection-invalid (:category (ex-data err)))))))
 
 (deftest missing-accessors-fail-closed
   (let [roots (make-roots)
-        err (try (skills/load-selected ["demo"] {:project-root (:project roots)
+        err (err/try* (skills/load-selected ["demo"] {:project-root (:project roots)
                                                 :user-root (:user roots)
                                                 :approvals {}})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :skill-configuration (:category (ex-data err))))))
 
 (deftest unreadable-manifest-fails-closed-distinct-from-absent
@@ -348,18 +349,18 @@
                                 :file-exists (fn [_] true)})
         absent (opts roots {:read-text (fn [_] nil)
                             :file-exists (fn [_] false)})
-        err-unreadable (try (skills/load-selected ["demo"] unreadable) (catch Object e e))
-        err-absent (try (skills/load-selected ["demo"] absent) (catch Object e e))]
+        err-unreadable (err/try* (skills/load-selected ["demo"] unreadable) (catch :all e e))
+        err-absent (err/try* (skills/load-selected ["demo"] absent) (catch :all e e))]
     (is (= :skill-manifest-invalid (:category (ex-data err-unreadable))))
     (is (= :skill-not-found (:category (ex-data err-absent))))))
 
 (deftest manifest-backslash-and-duplicate-paths-rejected
   (let [roots (make-roots)]
-    (doseq [files [[{:path "a\\b.md" :sha256 (hash/sha256 "x")}]
-                   [{:path "SKILL.md" :sha256 (hash/sha256 "Body.")}
-                    {:path "SKILL.md" :sha256 (hash/sha256 "Body.")}]]]
+    (doseq [files [[{:path "a\\b.md" :sha256 (text/sha256-hex "x")}]
+                   [{:path "SKILL.md" :sha256 (text/sha256-hex "Body.")}
+                    {:path "SKILL.md" :sha256 (text/sha256-hex "Body.")}]]]
       (let [_ (write-skill! (:project roots) "demo" (manifest-for "demo" files) [["SKILL.md" "Body."]])
-            err (try (skills/load-selected ["demo"] (opts roots)) (catch Object e e))]
+            err (err/try* (skills/load-selected ["demo"] (opts roots)) (catch :all e e))]
         (is (= :skill-manifest-invalid (:category (ex-data err))))))))
 
 (deftest malformed-approvals-file-fails-closed
@@ -367,7 +368,7 @@
         _ (io/mkdir dir)
         path (str dir "/skill-approvals.edn")
         reads (atom {})
-        access {:read-text (fn [p] (try (io/slurp p) (catch Object _ nil)))
+        access {:read-text (fn [p] (err/try* (io/slurp p) (catch :all _ nil)))
                 :file-exists (fn [p] (some? (os/stat p)))}]
     (doseq [bad ["not edn {{{"
                  "{:bad-key \"x\"}"
@@ -376,8 +377,8 @@
                                   :user-digest (apply str (repeat 64 "b"))}})
                  (pr-str {"demo" {:winning-root "user" :project-digest "short"}})]]
       (io/spit path bad)
-      (let [err (try (skills/read-approvals (:read-text access) (:file-exists access) path)
-                     (catch Object e e))]
+      (let [err (err/try* (skills/read-approvals (:read-text access) (:file-exists access) path)
+                     (catch :all e e))]
         (is (= :skill-approvals-invalid (:category (ex-data err))) (str "content: " (subs bad 0 (min 20 (count bad)))))))
     (is (= {} (skills/read-approvals (:read-text access) (:file-exists access) (str dir "/missing.edn"))))))
 
@@ -392,9 +393,9 @@
     (is (= 64 (count (get-in entry ["demo" :project-digest]))))
     (let [result (skills/load-selected ["demo"] (opts roots {:approvals (merge {} entry)}))]
       (is (= "project" (:root (first (:loaded result))))))
-    (let [bad-winner (try (skills/propose-approval (opts roots) "demo" "nowhere") (catch Object e e))]
+    (let [bad-winner (err/try* (skills/propose-approval (opts roots) "demo" "nowhere") (catch :all e e))]
       (is (= :skill-selection-invalid (:category (ex-data bad-winner)))))
-    (let [missing (try (skills/propose-approval (opts roots) "ghost" "project") (catch Object e e))]
+    (let [missing (err/try* (skills/propose-approval (opts roots) "ghost" "project") (catch :all e e))]
       (is (= :skill-not-found (:category (ex-data missing)))))))
 
 (deftest propose-approval-unneeded-when-roots-agree-or-sole
@@ -406,7 +407,7 @@
         solo-pairs [["SKILL.md" "Solo."]]
         _ (write-skill! (:project roots) "solo" (manifest-for "solo" (files-with-digests solo-pairs)) solo-pairs)]
     (doseq [id ["demo" "solo"]]
-      (let [err (try (skills/propose-approval (opts roots) id "project") (catch Object e e))]
+      (let [err (err/try* (skills/propose-approval (opts roots) id "project") (catch :all e e))]
         (is (= :skill-approval-unneeded (:category (ex-data err))) (str "id: " id))))))
 
 (deftest roster-entries-carry-digests-and-cross-root-flags
@@ -515,7 +516,7 @@
         _ (io/mkdir dir)
         path (str dir "/skill-approvals.edn")]
     (skills/write-approvals! path entry)
-    (let [access {:read-text (fn [p] (try (io/slurp p) (catch Object _ nil)))
+    (let [access {:read-text (fn [p] (err/try* (io/slurp p) (catch :all _ nil)))
                   :file-exists (fn [p] (some? (os/stat p)))}]
       (is (= entry (skills/read-approvals (:read-text access) (:file-exists access) path)))
       (is (= {} (skills/revoke-approval entry "demo"))))))

@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]] [harness.tests :as tests]
             [edit-format.core :as core]
             [edit-format.fixtures :as fixtures]
-            [edit-format.report :as report]))
+            [edit-format.report :as report]
+            [attractor.rt.error :as err]))
 
 (def manifest {:mode :full :expected_runs 108 :seeds [4101 4102 4103]
                :fixture_validation {:passed true :tasks 12}})
@@ -21,7 +22,7 @@
         (core/schedule fixtures/tasks)))
 
 (defn rejects? [rows metadata]
-  (try (report/summarize rows metadata) false (catch Object error true)))
+  (err/try* (report/summarize rows metadata) false (catch :all error true)))
 
 (deftest complete-paired-totals
   (let [result (report/summarize records manifest)]

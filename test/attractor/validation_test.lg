@@ -1,7 +1,8 @@
 (ns attractor.validation-test
   (:require [clojure.test :refer [deftest is testing]]
             [attractor.parser :as p]
-            [attractor.validation :as v]))
+            [attractor.validation :as v]
+            [attractor.rt.error :as err]))
 
 (deftest test-valid-graph
   (let [dot "
@@ -55,6 +56,6 @@ digraph Unreachable {
            ["digraph G { start [shape=Mdiamond]; a [shape=Msquare]; b [shape=Msquare]; start -> a; start -> b; }" "terminal_node"]
            ["digraph G { start [shape=Mdiamond]; end; finish [shape=Msquare]; start -> end; start -> finish; }" "terminal_node"]]]
     (let [graph (p/parse-dot source)
-          error (try (v/validate-or-raise graph) nil (catch Object e e))]
+          error (err/try* (v/validate-or-raise graph) nil (catch :all e e))]
       (is (= :validation_error (:category (ex-data error))))
       (is (some #(and (= rule (:rule %)) (= :error (:severity %))) (:diagnostics (ex-data error)))))))

@@ -1,8 +1,9 @@
 (ns attractor.schema.resources
   "Explicit JSON Schema resources and immutable reference evaluation scope."
   (:require [clojure.string :as str]
-            [io :as io]
-            [attractor.schema.uri :as uri]))
+            [attractor.rt.io :as rio]
+            [attractor.schema.uri :as uri]
+            [attractor.rt.error :as err]))
 
 (defn- field [schema key]
   (when (map? schema)
@@ -118,7 +119,7 @@
       (cond
         (map? current) (if (contains? current key) (get current key) (get current (keyword key)))
         (and (vector? current) (re-matches #"0|[1-9][0-9]*" key))
-        (let [i (try (parse-long key) (catch Object _ nil))]
+        (let [i (err/try* (parse-long key) (catch :all _ nil))]
           (when (and (some? i) (< i (count current))) (get current i)))
         :else nil))))
 
@@ -160,8 +161,8 @@
     (let [components (uri/parts resolved-uri)
           resource-id (uri/compose (assoc components :fragment nil))
           location (get (:resources state) resource-id)
-          fragment (try (io/decode :url (str/replace (or (:fragment components) "") "+" "%2B"))
-                        (catch Object _ nil))
+          fragment (err/try* (rio/url-decode (str/replace (or (:fragment components) "") "+" "%2B"))
+                        (catch :all _ nil))
           resolved (when (and location (some? fragment)) (target state location fragment))
           dynamic-anchor? (and dynamic? resolved
                                (not (str/blank? fragment))

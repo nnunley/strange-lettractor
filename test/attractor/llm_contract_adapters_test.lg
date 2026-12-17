@@ -13,7 +13,8 @@
             [json :as json]
             [os :as os]
             [attractor.execution :as execution]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- quote-shell [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
 
@@ -29,8 +30,8 @@
         worker (core/future ((:exec_command env) command 60000 nil {"PATH" "/usr/bin:/bin:/usr/sbin:/sbin"}))]
     (try
       (loop [remaining 150]
-        (let [response (try (http/request {:url (str base "/ready") :timeout_ms 200})
-                            (catch Object _ nil))]
+        (let [response (err/try* (http/request {:url (str base "/ready") :timeout_ms 200})
+                            (catch :all _ nil))]
           (cond
             (and response (= 200 (:status response)))
             (when-not (= token (:body response)) (throw (ex-info "Fixture port collision" {})))
@@ -200,12 +201,12 @@
           (is (= 7 (get-in response [:usage :output_tokens]))))))))
 
 (deftest openai-compat-requires-an-explicit-base-url
-  (let [thrown (try (llm/client-complete
+  (let [thrown (err/try* (llm/client-complete
                       (llm/make-client {:default_provider "openai-compat"
                                         :providers {"openai-compat" (llm/make-provider-adapter "openai-compat" {:api_key "k"})}})
                       {:model "m" :provider "openai-compat" :messages [{:role :user :content "hi"}]})
                     nil
-                    (catch Object e e))]
+                    (catch :all e e))]
     (is (some? thrown))
     (is (= :configuration (:category (ex-data thrown))))))
 
@@ -237,10 +238,10 @@
   (with-wire-server
     (fn [root]
       (doseq [provider ["openai" "anthropic" "gemini" "openai-compat"]]
-        (let [error (try (complete! root provider "auth"
+        (let [error (err/try* (complete! root provider "auth"
                                     {:model "m" :messages [{:role :user :content "hi"}] :max_retries 0})
                          nil
-                         (catch Object e e))
+                         (catch :all e e))
               data (ex-data error)]
           (is (some? error) provider)
           (is (= :authentication (:category data)) provider)

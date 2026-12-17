@@ -1,7 +1,8 @@
 (ns attractor.harness-deadline-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.core :as core]
-            [harness.deadline :as deadline]))
+            [harness.deadline :as deadline]
+            [attractor.rt.error :as err]))
 
 (deftest deadline-fires-once-with-what-was-running
   (let [fired (atom [])
@@ -29,8 +30,8 @@
   (is (= {:timeout-ms nil :args ["a.ns"]} (deadline/split-args ["a.ns"] nil)))
   ;; A deadline nobody can read is a bug, not "no deadline".
   (is (= :invalid-deadline
-         (:category (ex-data (try (deadline/split-args ["--deadline-ms" "soon"] 1)
-                                  (catch Object e e)))))))
+         (:category (ex-data (err/try* (deadline/split-args ["--deadline-ms" "soon"] 1)
+                                  (catch :all e e)))))))
 
 (deftest wait-until-returns-as-soon-as-the-condition-holds
   (let [flag (atom false)]

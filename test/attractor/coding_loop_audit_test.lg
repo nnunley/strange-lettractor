@@ -9,7 +9,8 @@
             [clojure.test :refer [deftest is] :as test]
             [harness.deadline :as deadline]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn- scripted-session [environment arguments options]
   (let [calls (atom 0)]
@@ -223,8 +224,8 @@
                                        :complete_fn (fn [_] {:text "done" :tool_calls []})})]
       (try
         (is (= :unsupported-environment-composition
-               (try (agent/spawn-subagent! session (cond-> {:task "work"} cwd (assoc :working_dir cwd)))
-                    nil (catch Object error (:category (ex-data error))))))
+               (err/try* (agent/spawn-subagent! session (cond-> {:task "work"} cwd (assoc :working_dir cwd)))
+                    nil (catch :all error (:category (ex-data error))))))
         (is (empty? (:subagents @session)))
         (finally (agent/close-session! session))))))
 
@@ -235,8 +236,8 @@
                                      :complete_fn (fn [_] {:text "done" :tool_calls []})})]
     (try
       (is (= :unsupported-environment-composition
-             (try (agent/spawn-subagent! session {:task "work" :working_dir "."}) nil
-                  (catch Object error (:category (ex-data error))))))
+             (err/try* (agent/spawn-subagent! session {:task "work" :working_dir "."}) nil
+                  (catch :all error (:category (ex-data error))))))
       (finally (agent/close-session! session)))))
 
 (deftest host-owned-scope-hooks-preserve-wrapped-command-compatibility

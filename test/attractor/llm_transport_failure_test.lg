@@ -1,0 +1,69 @@
+(ns attractor.llm-transport-failure-test
+  "Characterization of llm/transport-failure: the retry and timeout decision
+   it makes for each raw transport failure. The messages are the real let-go
+   http/request error strings (pinned in attractor.rt-http-impl-test)."
+  (:require [clojure.test :refer [deftest is testing]]
+            [clojure.core :as core]
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]
+            [attractor.rt.http :as rhttp]))
+
+(defn- outcome
+  "The parts of a normalized failure a caller decides on."
+  [e]
+  (let [out (llm/transport-failure e)]
+    [(ex-message out) (dissoc (ex-data out) :cause) (identical? e (:cause (ex-data out)))]))
+
+(defn- real-cancelled
+  "let-go's Cancelled throwable, caught from a sleep in a closed scope."
+  []
+  (let [s (core/scope-open) out (promise)]
+    (core/future (deliver out (err/try* (core/sleep 5000) nil (catch :all e e))))
+    (core/sleep 50)
+    (core/scope-close! s 0)
+    (deref out 3000 nil)))
+
+(def raw-cases
+  "message -> expected data (without :cause); :cause is always the raw error."
+  [["http request timeout after 300ms" {:category :request-timeout :retryable false :scope :request}]
+   ["http connect timeout after 300ms" {:category :network :retryable true :scope :connect}]
+   ["http stream_read timeout after 300ms" {:category :network :retryable true :scope :stream_read}]
+   ["Get \"http://127.0.0.1:1/held\": context canceled" {:category :abort :retryable false}]
+   ["context canceled" {:category :abort :retryable false}]
+   ["request cancelled" {:category :abort :retryable false}]
+   ["Get \"http://127.0.0.1:1/\": dial tcp 127.0.0.1:1: connect: connection refused"
+    {:category :network :retryable true}]
+   ["Get \"http://no-such-host.invalid/\": dial tcp: lookup no-such-host.invalid: no such host"
+    {:category :network :retryable true}]
+   ["read tcp 127.0.0.1:5->127.0.0.1:6: read: connection reset by peer" {:category :network :retryable true}]
+   ["tls: failed to verify certificate: x509: certificate signed by unknown authority"
+    {:category :network :retryable true}]
+   ["boom" {:category :network :retryable true}]])
+
+(deftest raw-failures-keep-their-classification
+  (doseq [[message expected] raw-cases]
+    (testing message
+      (is (= [message expected true] (outcome (Exception. message))))
+      (is (= [message expected true] (outcome (ex-info message {})))))))
+
+(deftest a-scope-cancellation-is-an-abort
+  (let [c (real-cancelled)]
+    (is (err/cancelled? c))
+    (is (= [(ex-message c) {:category :abort :retryable false} true] (outcome c)))))
+
+(deftest typed-failures-pass-through-unchanged
+  (doseq [e [(ex-info "http request timeout after 1s" {:category :provider :retryable true})
+             (ex-info "context canceled" {:retryable true})
+             (ex-info "x" {:category :rate-limit})]]
+    (is (identical? e (llm/transport-failure e)))))
+
+(deftest rt-http-typed-failures-classify-on-category
+  (doseq [[message expected] (take 5 raw-cases)]
+    (testing message
+      (let [native (Exception. message)
+            typed (rhttp/typed-error native)
+            out (llm/transport-failure typed)]
+        (is (some? (:category (ex-data typed))))
+        (is (= (dissoc (ex-data (llm/transport-failure native)) :cause) (dissoc (ex-data out) :cause)))
+        (is (= [message expected] [(ex-message out) (dissoc (ex-data out) :cause)]))
+        (is (identical? native (:cause (ex-data out))) "the cause is the native error, as before")))))

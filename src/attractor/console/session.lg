@@ -3,9 +3,11 @@
    the focus (selected session/run/agent job), the input reducer state and the
    rendering of hub event envelopes into lines. Line and TUI frontends feed
    it input events and print what it returns; they never touch the hub."
-  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [io :as io] [os :as os]
+  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [attractor.rt.fs :as fs]
             [attractor.hub :as hub] [attractor.console.input :as input]
-            [attractor.agents.registry :as registry]))
+            [attractor.agents.registry :as registry]
+            [attractor.rt.error :as err]
+            [attractor.rt.wait :as wait]))
 
 (defn- fail! [message] (throw (ex-info message {:category :console})))
 (defn- short-id [id] (ids/short id))
@@ -30,7 +32,7 @@
   (let [timeout (get opts :request_timeout_ms 5000)
         console {:hub hub :request_timeout_ms timeout
                  :request_fn (or (:request_fn opts)
-                                 (fn [request] (deref (hub/request! hub request) timeout
+                                 (fn [request] (wait/deref (hub/request! hub request) timeout
                                                       {:error {:category :request-timeout}})))
                  :events_fn (or (:events_fn opts) (fn [client cursor] (hub/events-since hub client cursor)))
                  :agent_defaults (or (:agent_defaults opts) {})
@@ -65,8 +67,8 @@
   [console]
   (let [c @console]
     (when-not (:detached c)
-      (let [late (try (:lines (drain! console)) (catch Object _ []))]
-        (try (request! c :client/detach {:client_id (get-in c [:client :client_id])}) (catch Object _ nil))
+      (let [late (err/try* (:lines (drain! console)) (catch :all _ []))]
+        (err/try* (request! c :client/detach {:client_id (get-in c [:client :client_id])}) (catch :all _ nil))
         (swap! console assoc :detached true :quit true :activity nil :final_lines late)))))
 
 ;; --- rendering --------------------------------------------------------------
@@ -280,13 +282,13 @@
       (let [late (:final_lines c)]
         (swap! console assoc :final_lines [])
         {:lines (vec late)})
-      (try
+      (err/try*
         (let [{:keys [events cursor]} ((:events_fn c) (get-in c [:client :client_id]) (:cursor c))]
           (swap! console assoc :cursor cursor)
           {:lines (if (= :thread (get-in @console [:focus :kind]))
                     (into (vec (mapcat #(render-envelope console %) events)) (thread-updates! console))
                     (vec (mapcat #(render-envelope console %) events)))})
-        (catch Object e
+        (catch :all e
           (if (= :cursor-expired (:category (ex-data e)))
             ;; Fell behind the bounded log: resync to its newest cursor and say so.
             (let [{:keys [cursor events]} ((:events_fn c) (get-in c [:client :client_id])
@@ -411,13 +413,13 @@
     (cond
       (seq missing) [(str "flag needs a value: " (str/join ", " missing))]
       (str/blank? path) ["usage: /run <file.dot> [--auto-approve] [--logs-root dir]"]
-      (not (os/stat path)) [(str "no such file: " path)]
+      (not (fs/stat path)) [(str "no such file: " path)]
       :else
       ;; Human gates arrive as hub question events and are answered with
       ;; /answer; --auto-approve selects the first option instead.
       (let [logs-root (or (:logs-root flags) (when-let [f (:logs_root_fn defaults)] (f path))
                           (str "attractor_runs/run_" (System/currentTimeMillis)))
-            {:keys [run_id]} (request! c :workflow/run {:dot_source (io/slurp path) :source_path path
+            {:keys [run_id]} (request! c :workflow/run {:dot_source (fs/slurp path) :source_path path
                                                         :logs_root logs-root :auto_approve auto-approve?})]
         (focus! console :run run_id)
         [(str "run " (short-id run_id) " started from " path " (logs: " logs-root ")")]))))
@@ -490,7 +492,7 @@
    agent job is still running. Frontends use it to route an interrupt; a hub that
    cannot answer counts as not busy so an idle interrupt can still quit."
   [console]
-  (try
+  (err/try*
     (let [c @console {:keys [kind id]} (:focus c)
           find (fn [key op] (first (filter #(= id (get % key)) (request! c op {}))))]
       (boolean
@@ -500,7 +502,7 @@
           :run (when-let [run (find :run_id :workflow/list)] (not (:done run)))
           :agent (when-let [job (find :agent_id :agent/list)] (not (:done job)))
           false)))
-    (catch Object _ false)))
+    (catch :all _ false)))
 
 (defn- command! [console command args]
   (case command
@@ -603,8 +605,8 @@
         {:keys [state action]} (input/accept (:input c) event (selection console))]
     (swap! console assoc :input state)
     {:lines (cond
-              action (try (dispatch! console action)
-                          (catch Object e [(str "error: " (ex-message e))]))
+              action (err/try* (dispatch! console action)
+                          (catch :all e [(str "error: " (ex-message e))]))
               (contains? state :buffer) []
               :else [])
      :buffering (contains? state :buffer)}))

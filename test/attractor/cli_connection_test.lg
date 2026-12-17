@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]] [os :as os]
             [attractor.cli :as cli] [attractor.hub :as hub]
             [attractor.nrepl-client :as remote]
-            [attractor.console.session :as console] [attractor.console.line :as line]))
+            [attractor.console.session :as console] [attractor.console.line :as line]
+            [attractor.rt.error :as err]))
 
 (deftest attached-console-does-not-create-or-stop-a-hub
   (let [h (hub/start! {}) address (atom nil) closed (atom false) exit (atom nil) error (atom nil)]
@@ -14,7 +15,7 @@
                     remote/close! (fn [_] (reset! closed true))
                     line/run! (fn [c _] (console/handle! c {:type :line :text "/quit"}))
                     os/exit (fn [code] (reset! exit code))]
-        (try (cli/cmd-console ["--connect" "4555"]) (catch Object e (reset! error (ex-message e)))))
+        (err/try* (cli/cmd-console ["--connect" "4555"]) (catch :all e (reset! error (ex-message e)))))
       (is (nil? @error) (str @error))
       (is (= {:host "127.0.0.1" :port 4555} @address))
       (is (= 0 @exit))
@@ -27,14 +28,14 @@
     (with-redefs [hub/start! (fn [_] (throw (ex-info "Local startup" {:category :wrong-startup})))
                   remote/connect! (fn [_] (throw (ex-info "Network startup" {:category :wrong-startup})))]
       (is (= :configuration_error
-             (try (cli/cmd-console args) nil (catch Object e (:category (ex-data e)))))))))
+             (err/try* (cli/cmd-console args) nil (catch :all e (:category (ex-data e)))))))))
 
 (deftest attached-console-rejects-local-harness-policy
   (doseq [flags [["--harness" "ledger.edn"] ["--no-harness"] ["--harness-interval" "4"] ["--no-auto-refine"]]]
     (with-redefs [remote/connect! (fn [_] (throw (ex-info "Network startup" {:category :wrong-startup})))]
       (is (= :configuration_error
-             (try (cli/cmd-console (into ["--connect" "4555"] flags)) nil
-                  (catch Object e (:category (ex-data e)))))))))
+             (err/try* (cli/cmd-console (into ["--connect" "4555"] flags)) nil
+                  (catch :all e (:category (ex-data e)))))))))
 
 (deftest local-console-configures-interactive-harness-only-at-host
   (doseq [[args expected] [[[] {:enabled true :auto_refine true :interval 8}]

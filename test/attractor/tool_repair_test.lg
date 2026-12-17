@@ -1,6 +1,7 @@
 (ns attractor.tool-repair-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- exercise [mode calls repair & [settings]]
   (let [requests (atom []) executions (atom [])
@@ -22,13 +23,13 @@
                                          (throw (ex-info "executor failed" {}))
                                          (* 2 (or (get args "x") (:x args)))))}]}
                   (dissoc (or settings {}) :execution_error))
-        result (try
+        result (err/try*
                  (if (= mode :generate)
                    {:steps (:steps (llm/generate "mock/model" "work" options))}
                    (let [stream (llm/stream "mock/model" "work" options)]
                      (try {:steps (mapv :step (filter #(= :step_finish (:type %)) (vec (:events stream))))}
                           (finally ((:close stream))))))
-                 (catch Object error {:error error}))]
+                 (catch :all error {:error error}))]
     (assoc result :requests @requests :executions @executions)))
 
 (deftest repair-invalid-json-and-schema-before-execution

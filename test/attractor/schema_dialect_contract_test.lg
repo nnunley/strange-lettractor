@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]]
             [attractor.llm :as llm]
             [attractor.schema.dialects :as dialects]
-            [attractor.schema.uri :as uri]))
+            [attractor.schema.uri :as uri]
+            [attractor.rt.error :as err]))
 
 (def draft "https://json-schema.org/draft/2020-12/schema")
 (defn- check [value schema & [options]]
@@ -319,8 +320,8 @@
           opts {:client (llm/make-client {:providers {"fixture" adapter}})
                 :schema_default_dialect draft}
           outcome (fn [f]
-                    (try {:output (f)}
-                         (catch Object e {:category (:category (ex-data e))})))
+                    (err/try* {:output (f)}
+                         (catch :all e {:category (:category (ex-data e))})))
           generated (outcome #(:output (llm/generate-object "fixture/model" "json" schema opts)))
           streamed (outcome #((:object (llm/stream-object "fixture/model" "json" schema opts))))]
       (is (= expected generated))

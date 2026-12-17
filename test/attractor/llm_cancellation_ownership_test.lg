@@ -1,7 +1,8 @@
 (ns attractor.llm-cancellation-ownership-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.core :as core]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 ;; SCN-ULLM-CANCEL: owned provider cleanup must precede caller completion.
 ;; These deterministic adapters prove the shared wrapper seam; socket evidence
@@ -28,7 +29,7 @@
         result (atom nil)
         worker (core/future
                  (reset! result
-                   (try
+                   (err/try*
                      (let [options (cond-> {:client client :max_retries 0}
                                      timeout? (assoc :timeout {:per_step 0.2})
                                      (not timeout?) (assoc :abort_signal (:signal controller)))]
@@ -36,7 +37,7 @@
                          (doall (:events (llm/stream "fixture" "hello" options)))
                          (llm/generate "fixture" "hello" options))
                        :unexpected-success)
-                     (catch Object error (:category (ex-data error))))))]
+                     (catch :all error (:category (ex-data error))))))]
     (try
       (is (true? (deref started 1000 false)))
       (when-not timeout? ((:abort controller)))
@@ -75,8 +76,8 @@
         scope (core/scope-open)
         result (llm/stream "fixture" "hello" {:client client :max_retries 0
                                               :abort_signal (:signal controller)})
-        worker (core/future (try (doall (:events result)) :unexpected
-                                 (catch Object e (:category (ex-data e)))))]
+        worker (core/future (err/try* (doall (:events result)) :unexpected
+                                 (catch :all e (:category (ex-data e)))))]
     (try
       (is (true? (deref started 1000 false)))
       ((:abort controller))
@@ -132,7 +133,7 @@
         client (llm/make-client {:default_provider "fixture" :providers {"fixture" adapter}})
         scope (core/scope-open)]
     (try
-      (is (thrown? Object (llm/generate "fixture" "go" {:client client :max_tool_rounds "many"})))
-      (is (thrown? Object (llm/stream "fixture" "go" {:client client :max_tool_rounds "many"})))
+      (is (err/thrown-any? (llm/generate "fixture" "go" {:client client :max_tool_rounds "many"})))
+      (is (err/thrown-any? (llm/stream "fixture" "go" {:client client :max_tool_rounds "many"})))
       (is (quiescent? scope) "no coordinator survives a failed construction")
       (finally (core/scope-close! scope 1000)))))

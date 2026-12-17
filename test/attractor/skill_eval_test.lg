@@ -2,14 +2,15 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [clojure.edn :as edn]
-            [hash :as hash]
+            [attractor.rt.text :as text]
             [io :as io]
             [os :as os]
             [attractor.skill-eval :as skill-eval]
             [attractor.cli :as cli]
             [attractor.agent :as agent]
             [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; ---------------------------------------------------------------------------
 ;; Fixture helpers: temp skill roots, journey env, scripted workers.
@@ -26,7 +27,7 @@
              (pr-str {:id id :revision "2026-09-14"
                       :name (str "Skill " id)
                       :description (or description (str "Does " id " things."))
-                      :files [{:path "SKILL.md" :sha256 (hash/sha256 body)}]}))
+                      :files [{:path "SKILL.md" :sha256 (text/sha256-hex body)}]}))
     dir))
 
 (defn- make-roots []
@@ -37,12 +38,12 @@
 (defn- journey-env []
   (execution/make-environment
     {:working_directory (fn [] "/repo")
-     :file_exists (fn [path] (some? (try (os/stat path) (catch Object _ nil))))
-     :read_text (fn [path] (try (io/slurp path) (catch Object _ nil)))
+     :file_exists (fn [path] (some? (err/try* (os/stat path) (catch :all _ nil))))
+     :read_text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
      :list_directory (fn [path _depth]
-                       (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                       (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                                       (os/ls path)))
-                            (catch Object _ [])))
+                            (catch :all _ [])))
      :inspect_command (fn [_] {:exit_code 1 :stdout ""})}))
 
 (defn- session-opts [roots]
@@ -87,7 +88,7 @@
                {:tasks [{:id "t" :prompt "p" :relevant-skills [] :split :bogus :hard-gates {}}]}
                {:tasks [{:id "t" :prompt "p" :relevant-skills [] :split :holdout
                          :hard-gates {:unknown-gate [1]}}]}]]
-    (let [err (try (skill-eval/validate-corpus! bad) (catch Object e e))]
+    (let [err (err/try* (skill-eval/validate-corpus! bad) (catch :all e e))]
       (is (= :skill-eval-corpus-invalid (:category (ex-data err)))))))
 
 (deftest holdout-selects-only-holdout-tasks
@@ -167,10 +168,10 @@
   (let [roots (make-roots)
         task (first (:tasks (demo-corpus)))
         worker (fn [_] {:message {:role :assistant :content "x"} :tool_calls []})
-        err (try (skill-eval/run-task task ["demo"]
+        err (err/try* (skill-eval/run-task task ["demo"]
                                       (assoc (session-opts roots) :skills ["other"])
                                       worker)
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :skill-eval-configuration (:category (ex-data err))))))
 
 (deftest run-task-records-worker-errors-without-throwing
@@ -278,23 +279,23 @@
     (is (= :skill-promotion (:type record)))
     (is (= (:digest report) (:report-digest record)))
     ;; Tampered report fails report validation first.
-    (let [err (try (skill-eval/record-promotion
+    (let [err (err/try* (skill-eval/record-promotion
                       {:skill-id "demo" :revision "2026-09-14"
                        :report (assoc report :verdict :hold)
                        :approver "ada" :statement "x" :timestamp "t"})
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :skill-eval-report-invalid (:category (ex-data err)))))
     ;; Valid report but wrong skill identity refuses at promotion.
-    (let [err (try (skill-eval/record-promotion
+    (let [err (err/try* (skill-eval/record-promotion
                       {:skill-id "other" :revision "2026-09-14" :report report
                        :approver "ada" :statement "x" :timestamp "t"})
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :skill-promotion-refused (:category (ex-data err)))))
     ;; Blank human fields refuse.
-    (let [err (try (skill-eval/record-promotion
+    (let [err (err/try* (skill-eval/record-promotion
                       {:skill-id "demo" :revision "2026-09-14" :report report
                        :approver "" :statement "x" :timestamp "t"})
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :skill-promotion-refused (:category (ex-data err)))))))
 
 (deftest record-promotion-refuses-hold-verdict-reports
@@ -306,10 +307,10 @@
         report (skill-eval/aggregate-report corpus (:runs matrix)
                                             {:id "other" :revision "2026-09-14"}
                                             {})
-        err (try (skill-eval/record-promotion
+        err (err/try* (skill-eval/record-promotion
                     {:skill-id "other" :revision "2026-09-14" :report report
                      :approver "ada" :statement "ship it" :timestamp "t"})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :hold (:verdict report)))
     (is (= :skill-promotion-refused (:category (ex-data err))))))
 
@@ -323,9 +324,9 @@
                                             {:id "demo" :revision "2026-09-14"}
                                             {})]
     (is (some? (skill-eval/validate-report! report)))
-    (let [err (try (skill-eval/validate-report!
+    (let [err (err/try* (skill-eval/validate-report!
                       (assoc report :verdict :promoted))
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :skill-eval-report-invalid (:category (ex-data err)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -457,25 +458,25 @@
                                            {})
         re-digested (fn [report] (assoc report :digest (skill-eval/report-digest report)))]
     (testing "verdict/regressions contradiction"
-      (let [err (try (skill-eval/validate-report!
+      (let [err (err/try* (skill-eval/validate-report!
                        (re-digested (assoc clean :regressions [{:task-id "tidy" :reasons ["x"]}])))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :skill-eval-report-invalid (:category (ex-data err))))))
     (testing "hold verdict without regressions"
-      (let [err (try (skill-eval/validate-report!
+      (let [err (err/try* (skill-eval/validate-report!
                        (re-digested (assoc clean :verdict :hold)))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :skill-eval-report-invalid (:category (ex-data err))))))
     (testing "dropped comparison"
-      (let [err (try (skill-eval/validate-report!
+      (let [err (err/try* (skill-eval/validate-report!
                        (re-digested (assoc clean
                                            :comparisons (subvec (:comparisons clean) 0 1))))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :skill-eval-report-invalid (:category (ex-data err))))))
     (testing "missing run kind"
-      (let [err (try (skill-eval/validate-report!
+      (let [err (err/try* (skill-eval/validate-report!
                        (re-digested (assoc clean :runs (subvec (:runs clean) 0 5))))
-                     (catch Object e e))]
+                     (catch :all e e))]
         (is (= :skill-eval-report-invalid (:category (ex-data err))))))))
 
 (deftest false-activation-means-behavior-divergence
@@ -554,35 +555,35 @@
 
 (deftest duplicate-task-ids-are-rejected
   (let [task {:id "dup" :prompt "p" :relevant-skills [] :split :holdout :hard-gates {}}
-        err (try (skill-eval/validate-corpus! {:tasks [task task]}) (catch Object e e))]
+        err (err/try* (skill-eval/validate-corpus! {:tasks [task task]}) (catch :all e e))]
     (is (= :skill-eval-corpus-invalid (:category (ex-data err))))))
 
 (deftest empty-gate-vectors-are-rejected
-  (let [err (try (skill-eval/validate-corpus!
+  (let [err (err/try* (skill-eval/validate-corpus!
                    {:tasks [{:id "t" :prompt "p" :relevant-skills [] :split :holdout
                              :hard-gates {:absent []}}]})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :skill-eval-corpus-invalid (:category (ex-data err))))))
 
 (deftest complete-fn-in-session-opts-is-rejected
   (let [roots (make-roots)
         task (first (:tasks (demo-corpus)))
         worker (fn [_] {:message {:role :assistant :content "x"} :tool_calls []})
-        err (try (skill-eval/run-task task []
+        err (err/try* (skill-eval/run-task task []
                                       (assoc (session-opts roots)
                                              :complete_fn worker)
                                       worker)
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :skill-eval-configuration (:category (ex-data err))))))
 
 (deftest missing-worker-for-holdout-task-is-rejected
   (let [roots (make-roots)
-        err (try (skill-eval/run-matrix
+        err (err/try* (skill-eval/run-matrix
                    (demo-corpus)
                    {:candidate {:id "demo" :revision "r"}
                     :session-opts (session-opts roots)
                     :workers {}})
-                 (catch Object e e))]
+                 (catch :all e e))]
     (is (= :skill-eval-configuration (:category (ex-data err))))))
 
 (deftest prompt-bytes-measure-the-first-request
@@ -596,7 +597,7 @@
         task (first (:tasks (demo-corpus)))
         run (skill-eval/run-task task ["demo"] (session-opts roots) worker)]
     (is (some? @seen))
-    (is (= (count (bytes @seen)) (:prompt-bytes run)))))
+    (is (= (count (text/utf8-bytes @seen)) (:prompt-bytes run)))))
 
 ;; ---------------------------------------------------------------------------
 ;; P7: MCP evidence is excluded from deterministic hard gates.
@@ -614,9 +615,9 @@
               :hard-gates {:contains ["p"]} :mcp-gate-inputs ["demo/quote"]}
         corpus (skill-eval/validate-corpus! {:tasks [task]})]
     (is (= ["demo/quote"] (:mcp-gate-inputs (first (:tasks corpus)))))
-    (let [err (try (skill-eval/validate-corpus!
+    (let [err (err/try* (skill-eval/validate-corpus!
                      {:tasks [(assoc task :mcp-gate-inputs [""]) ]})
-                   (catch Object e e))]
+                   (catch :all e e))]
       (is (= :skill-eval-corpus-invalid (:category (ex-data err)))))))
 
 (deftest anchored-strip-leaves-bare-lookalikes-visible

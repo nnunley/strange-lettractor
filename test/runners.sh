@@ -7,8 +7,11 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 fail=0
-for file in test/attractor/*_test.lg; do
-  ns="attractor.$(basename "$file" .lg | tr _ -)"
+shopt -s nullglob
+for file in test/attractor/*_test.lg test/attractor/*_test.cljc test/conformance/*_test.cljc; do
+  rel="${file#test/}"
+  rel="${rel%.*}"
+  ns="$(echo "${rel//\//.}" | tr _ -)"
   printf '%-52s ' "$ns"
   out=$(lgx test-ns "$ns" 2>&1 | grep -E -m1 '^\{:error')
   echo "${out:-no summary line (load or runtime error)}"

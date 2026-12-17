@@ -7,7 +7,8 @@
             [os :as os]
             [attractor.agent :as agent]
             [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 (defn- memory-environment [initial]
   (let [files (atom initial)
@@ -36,10 +37,10 @@
     {:files files :writes writes :environment environment}))
 
 (defn- invoke [profile name args environment]
-  (try
+  (err/try*
     {:result ((:executor (profiles/registry-get (:tool_registry profile) name))
               args environment)}
-    (catch Object error {:error (ex-message error) :category (:category (ex-data error))})))
+    (catch :all error {:error (ex-message error) :category (:category (ex-data error))})))
 
 (deftest unmodified-native-profiles-complete-editing-in-a-spec-only-environment
   (doseq [profile [(profiles/create-openai-profile)

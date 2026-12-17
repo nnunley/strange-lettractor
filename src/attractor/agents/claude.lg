@@ -1,11 +1,61 @@
 (ns attractor.agents.claude
   (:require [attractor.ids :as ids] [attractor.execution :as execution] [clojure.core :as core]
-            [clojure.string :as str] [io :as io] [os :as os] [json :as json]))
+            [clojure.string :as str] [attractor.rt.json :as rjson] [attractor.rt.proc :as proc]
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as text]
+            [attractor.rt.env :as env]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.io :as rio]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
+
+;; Byte framing of the stdout stream. Pending bytes after the last newline
+;; are kept as a vector of byte-array pieces plus their total size, so a
+;; chunk never re-copies what is already pending, and only bytes up to a
+;; newline are decoded: a multi-byte character split across reads is joined
+;; before it is decoded. Every step that touches all bytes of a chunk
+;; (newline test, slicing, decoding) is a native buffer or string operation;
+;; the byte-by-byte scan runs only on a chunk known to hold a newline, and
+;; stops at the last one.
+(def ^:private empty-pending {:pieces [] :size 0})
+
+(defn- decode-pieces [pieces]
+  (let [buffer (rio/byte-buffer)]
+    (doseq [piece pieces] (rio/buffer-write! buffer piece))
+    (rio/buffer-string buffer)))
+
+(defn- pending-text [pending] (decode-pieces (:pieces pending)))
+
+(defn- last-newline
+  "Index of the last newline byte of chunk, or nil. A newline byte (10)
+  never occurs inside a multi-byte UTF-8 sequence, so decoding the chunk
+  and searching the text answers whether there is one."
+  [chunk]
+  (when (str/includes? (decode-pieces [chunk]) "\n")
+    (loop [i (dec (count chunk))]
+      (cond (neg? i) nil
+            (= 10 (aget chunk i)) i
+            :else (recur (dec i))))))
+
+(defn- frame-chunk
+  "Appends chunk to pending. Returns [complete pending']: complete is the
+  decoded text before the last newline of pending+chunk (without it), or nil
+  when chunk has no newline; pending' holds the bytes after it."
+  [pending chunk]
+  (if-let [cut (last-newline chunk)]
+    (let [buffer (rio/byte-buffer)
+          _ (rio/buffer-write! buffer chunk)
+          head (rio/buffer-read! buffer cut)
+          _ (rio/buffer-read! buffer 1)
+          tail (rio/buffer-read! buffer (- (count chunk) cut 1))]
+      [(decode-pieces (conj (:pieces pending) head))
+       (if (pos? (count tail)) {:pieces [tail] :size (count tail)} empty-pending)])
+    [nil {:pieces (conj (:pieces pending) chunk) :size (+ (:size pending) (count chunk))}]))
+
 (defn- checked-sh [& args]
-  (let [r (apply os/sh args)]
+  (let [r (apply proc/sh args)]
     (when-not (= 0 (:exit r)) (fail! :claude-io "Claude agent temporary-file operation failed"))
     (:out r)))
 (defn- validate! [opts]
@@ -24,7 +74,7 @@
   protocol records and text deltas. Completion requires a terminal result and exit 0."
   [options]
   (let [opts (merge {:command ["claude"] :tools ["Read"] :permission_mode "plan"
-                    :timeout_ms 120000 :working_dir (os/cwd)} options)
+                    :timeout_ms 120000 :working_dir (env/cwd)} options)
         _ (validate! opts)
         job-id (ids/uuid-text) session-id (atom nil) terminal (atom nil)
         callback (or (:on_event opts) (fn [_] nil)) cancelled? (or (:cancelled? opts) (fn [] false))
@@ -34,12 +84,12 @@
                      :max_command_timeout_ms (:timeout_ms opts) :env_policy :all})
         started (atom false)
         emit! (fn [type record text]
-                (try (callback (cond-> {:source :claude :job_id job-id :session_id @session-id
+                (err/try* (callback (cond-> {:source :claude :job_id job-id :session_id @session-id
                                          :type type :event record} text (assoc :text text)))
-                     (catch Object e (fail! :claude-callback "Claude agent event callback failed"))))
+                     (catch :all e (fail! :claude-callback "Claude agent event callback failed"))))
         record! (fn [line]
-                  (when (> (count (bytes line)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
-                  (let [record (try (json/read-json line) (catch Object e (fail! :claude-protocol "Malformed Claude JSON record")))
+                  (when (> (count (text/utf8-bytes line)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
+                  (let [record (err/try* (rjson/read line) (catch :all e (fail! :claude-protocol "Malformed Claude JSON record")))
                         type (get record "type") sid (get record "session_id")]
                     (when-not (and (map? record) (string? type)) (fail! :claude-protocol "Invalid Claude record"))
                     (when @terminal (fail! :claude-protocol "Claude emitted a record after its terminal result"))
@@ -70,30 +120,28 @@
                          (when (:model opts) ["--model" (:model opts)]))
             command (str (str/join " " (map quote-arg argv)) " > " (quote-arg stdout) " 2> " (quote-arg stderr))
             deadline (+ (System/currentTimeMillis) (:timeout_ms opts))]
-        (reset! reader (io/open stdout :read))
+        (reset! reader (rio/open stdout :read))
         (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
-        (future (try (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
-                     (catch Object e (deliver completion {:error e}))))
+        (scope/future (err/try* (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
+                     (catch :all e (deliver completion {:error e}))))
         (reset! started true)
-        (loop [pending "" total 0]
+        (loop [pending empty-pending total 0]
           (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
           (when (> (System/currentTimeMillis) deadline) (fail! :timeout "Claude agent timed out"))
-          (when (> (or (:size (os/stat stderr)) 0) 16777216) (fail! :claude-output-limit "Claude stderr exceeds 16 MiB"))
+          (when (> (or (:size (fs/stat stderr)) 0) 16777216) (fail! :claude-output-limit "Claude stderr exceeds 16 MiB"))
           ;; Observe process completion BEFORE reading EOF: otherwise the child
           ;; can append its last record between EOF and completion observation.
           (let [completed-before-read (realized? completion)]
-          (if-let [chunk (core/read-bytes @reader 4096)]
+          (if-let [chunk (rio/read-bytes @reader 4096)]
             ;; Frame on the last newline rather than on what split leaves behind:
             ;; Java-style split drops a trailing empty string, which would hold
             ;; the final complete record back as if it were unfinished.
-            (let [size (+ total (count (bytes chunk)))
-                  buffer (str pending chunk)
-                  cut (str/last-index-of buffer "\n")
-                  complete (if cut (subs buffer 0 cut) "")
-                  unfinished (if cut (subs buffer (inc cut)) buffer)]
+            (let [size (+ total (count chunk))
+                  [complete unfinished] (frame-chunk pending chunk)]
               (when (> size 16777216) (fail! :claude-output-limit "Claude stdout exceeds 16 MiB"))
-              (doseq [line (str/split complete #"\n")] (when-not (str/blank? line) (record! line)))
-              (when (> (count (bytes unfinished)) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
+              (when complete
+                (doseq [line (str/split complete #"\n")] (when-not (str/blank? line) (record! line))))
+              (when (> (:size unfinished) 1048576) (fail! :claude-output-limit "Claude record exceeds 1 MiB"))
               (recur unfinished size))
             (if completed-before-read
               (let [done @completion result (:value done)]
@@ -101,21 +149,22 @@
                 (when (:cancelled result) (fail! :cancelled "Claude agent cancelled"))
                 (when (:timed_out result) (fail! :timeout "Claude agent timed out"))
                 (when-not (= 0 (:exit_code result))
-                  (let [error-reader (io/open stderr :read)
-                        diagnostic (try (or (core/read-bytes error-reader 4096) "") (finally (io/close! error-reader)))]
+                  (let [error-reader (rio/open stderr :read)
+                        diagnostic (try (or (some-> (rio/read-bytes error-reader 4096) text/utf8-string) "")
+                                        (finally (rio/close! error-reader)))]
                     (throw (ex-info (str "Claude exited with code " (:exit_code result))
                                    {:category :claude-exit :source :claude :exit_code (:exit_code result) :stderr diagnostic}))))
-                (when-not (str/blank? pending) (fail! :claude-protocol "Truncated Claude JSON record"))
+                (when-not (str/blank? (pending-text pending)) (fail! :claude-protocol "Truncated Claude JSON record"))
                 (when-not @terminal (fail! :claude-protocol "Claude exited without a terminal result"))
                 (emit! :completed @terminal nil)
                 {:job_id job-id :session_id @session-id :text (get @terminal "result") :result @terminal :exit_code 0})
-              (do (core/sleep 10) (recur pending total)))))))
+              (do (scope/sleep 10) (recur pending total)))))))
       (finally
         ;; cleanup signals the owned process group. The explicit completion join
         ;; also covers the short window before execution registers its command.
         (try ((:cleanup environment))
              (finally
                (when @started @completion)
-               (when @reader (io/close! @reader))
+               (when @reader (rio/close! @reader))
                (doseq [file @files] (checked-sh "/bin/rm" "--" file))
                (checked-sh "/bin/rmdir" "--" directory)))))))

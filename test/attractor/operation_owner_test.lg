@@ -1,7 +1,8 @@
 (ns attractor.operation-owner-test
   (:require [clojure.test :refer [deftest is]]
             [clojure.core :as core]
-            [attractor.operation-owner :as owner]))
+            [attractor.operation-owner :as owner]
+            [attractor.rt.error :as err]))
 
 ;; SCN-OWNER: a persistent coordinator owns one child scope per attempt and
 ;; joins owned work before acknowledging any terminal transition.
@@ -28,7 +29,7 @@
 (deftest invoke-throws-original-exception
   (let [original (ex-info "boom" {:category :provider})
         o (owner/start! {:check! noop :cleanup! noop})]
-    (let [caught (try (owner/invoke! o (fn [] (throw original))) (catch Object e e))]
+    (let [caught (err/try* (owner/invoke! o (fn [] (throw original))) (catch :all e e))]
       (is (identical? original caught)))
     (owner/finish! o)))
 
@@ -42,8 +43,8 @@
         o (owner/start! {:check! (fn [] (when @aborted (throw original)))
                           :cleanup! noop})
         worker (core/future
-                 (try (owner/invoke! o job) :unexpected-success
-                      (catch Object e (:category (ex-data e)))))]
+                 (err/try* (owner/invoke! o job) :unexpected-success
+                      (catch :all e (:category (ex-data e)))))]
     (is (true? (deref started 1000 false)))
     (reset! aborted true)
     (is (not= ::pending (deref worker 2000 ::pending)))
@@ -57,8 +58,8 @@
               (try (core/sleep 5000) (finally (deliver cleaned true))))
         o (owner/start! {:check! noop :cleanup! noop})
         worker (core/future
-                 (try (owner/invoke! o job) :unexpected-success
-                      (catch Object e (:category (ex-data e)))))]
+                 (err/try* (owner/invoke! o job) :unexpected-success
+                      (catch :all e (:category (ex-data e)))))]
     (is (true? (deref started 1000 false)))
     (owner/close! o)
     (is (owner/closed? o))
@@ -68,7 +69,7 @@
 (deftest throwing-cleanup-surfaces-when-no-primary-error
   (let [cleanup-error (ex-info "cleanup-broke" {:category :cleanup})
         o (owner/start! {:check! noop :cleanup! (fn [] (throw cleanup-error))})]
-    (let [caught (try (owner/close! o) nil (catch Object e e))]
+    (let [caught (err/try* (owner/close! o) nil (catch :all e e))]
       (is (identical? cleanup-error caught)))
     (is (owner/closed? o))))
 
@@ -79,9 +80,9 @@
         o (owner/start! {:check! (fn [] (when @aborted (throw original)))
                           :cleanup! (fn [] (throw cleanup-error))})
         worker (core/future
-                 (try (owner/invoke! o (fn [] (deliver started true) (core/sleep 5000)))
+                 (err/try* (owner/invoke! o (fn [] (deliver started true) (core/sleep 5000)))
                       :unexpected-success
-                      (catch Object e e)))]
+                      (catch :all e e)))]
     (is (true? (deref started 1000 false)))
     (reset! aborted true)
     (let [outcome (deref worker 2000 ::pending)]
@@ -100,14 +101,14 @@
 (deftest post-close-invoke-rejects
   (let [o (owner/start! {:check! noop :cleanup! noop})]
     (owner/finish! o)
-    (let [caught (try (owner/invoke! o (fn [] 1)) (catch Object e e))]
+    (let [caught (err/try* (owner/invoke! o (fn [] 1)) (catch :all e e))]
       (is (= :operation-closed (:category (ex-data caught)))))))
 
 (deftest reentrant-invoke-on-same-owner-fails-explicitly
   (let [o (owner/start! {:check! noop :cleanup! noop})
         outcome (owner/invoke! o (fn []
-                                    (try (owner/invoke! o (fn [] :inner))
-                                         (catch Object e (:category (ex-data e))))))]
+                                    (err/try* (owner/invoke! o (fn [] :inner))
+                                         (catch :all e (:category (ex-data e))))))]
     (is (= :operation-reentrant outcome))
     (owner/finish! o)))
 
@@ -121,19 +122,19 @@
 
 (deftest close-from-owned-job-does-not-self-wait
   (let [o (owner/start! {:check! noop :cleanup! noop})
-        outcome (try (owner/invoke! o (fn [] (owner/close! o) :job-returned))
-                  (catch Object e (:category (ex-data e))))]
+        outcome (err/try* (owner/invoke! o (fn [] (owner/close! o) :job-returned))
+                  (catch :all e (:category (ex-data e))))]
     (is (= :operation-closed outcome))
     (is (await-true #(owner/closed? o) 1000))))
 
 (deftest close-from-owned-descendant-does-not-deadlock
   (let [descendant-done (promise)
         o (owner/start! {:check! noop :cleanup! noop})
-        outcome (try (owner/invoke! o
+        outcome (err/try* (owner/invoke! o
                   (fn []
                     (let [child (core/future (owner/close! o) (deliver descendant-done true))]
                       (deref child 1000 ::pending))
-                    :job-returned)) (catch Object e (:category (ex-data e))))]
+                    :job-returned)) (catch :all e (:category (ex-data e))))]
     (is (= :operation-closed outcome))
     (is (true? (deref descendant-done 1000 false)))
     (is (await-true #(owner/closed? o) 1000))))
@@ -154,7 +155,7 @@
     (is (await-true #(pos? @checks) 1000))
     (owner/finish! o)))
 
-(defn- capture [f] (try {:ok (f)} (catch Object e {:err e})))
+(defn- capture [f] (err/try* {:ok (f)} (catch :all e {:err e})))
 (defn- outcome [f] (core/future (capture f)))
 (defn- await [p] (deref p 1500 ::pending))
 

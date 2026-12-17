@@ -1,6 +1,7 @@
 (ns attractor.schema-unevaluated-contract-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (defn- check-cases [schema cases]
   (doseq [[value expected] cases]
@@ -106,11 +107,11 @@
                              {:type :finish :finish_reason :stop}]))
           opts {:client (llm/make-client {:providers {"fixture" adapter}})}]
       (is (= :no-object-generated
-             (try (llm/generate-object "fixture/model" "data" schema opts)
-                  :unexpected-success (catch Object e (:category (ex-data e))))))
+             (err/try* (llm/generate-object "fixture/model" "data" schema opts)
+                  :unexpected-success (catch :all e (:category (ex-data e))))))
       (is (= :no-object-generated
-             (try ((:object (llm/stream-object "fixture/model" "data" schema opts)))
-                  :unexpected-success (catch Object e (:category (ex-data e)))))))))
+             (err/try* ((:object (llm/stream-object "fixture/model" "data" schema opts)))
+                  :unexpected-success (catch :all e (:category (ex-data e)))))))))
 
 (deftest public-validator-preserves-its-result-shape
   (is (= [true ""] (llm/validate-json-schema {"a" 1} {:properties {"a" true}}))))

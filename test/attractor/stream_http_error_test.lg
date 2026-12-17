@@ -3,7 +3,8 @@
             [clojure.core :as core]
             [io :as io]
             [json :as json]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (def providers
   [["openai" #(llm/openai-stream % "offline-test")]
@@ -14,7 +15,7 @@
 (def quota "{\"error\":{\"message\":\"quota exhausted\",\"code\":\"insufficient_quota\"}}")
 
 (defn- caught [f]
-  (try (f) nil (catch Object error (ex-data error))))
+  (err/try* (f) nil (catch :all error (ex-data error))))
 
 (defn- client [provider transport]
   (llm/make-client

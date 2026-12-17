@@ -3,7 +3,8 @@
             [attractor.read-file-contract-test :as reader-test]
             [attractor.agent :as agent] [attractor.execution :as execution]
             [attractor.profiles :as profiles] [attractor.llm :as llm]
-            [io :as io] [os :as os] [json :as json]))
+            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.text :as text]))
 
 (defn- response [provider first? tool args]
   (case provider
@@ -22,7 +23,7 @@
   (let [root (str (os/temp-dir) "/read-agent-" (random-uuid))
         _ (io/mkdir root) native (execution/make-local-environment {:working_dir root})
         handle (io/open (str root "/picture.png") :write)
-        _ (try (io/write! handle (base64-decode reader-test/png-base64)) (finally (io/close! handle)))
+        _ (try (io/write! handle (text/base64-decode reader-test/png-base64)) (finally (io/close! handle)))
         _ (io/spit (str root "/text.txt") "hello")
         _ (io/spit (str root "/second.gif") "GIF89a")
         env (if override (assoc native :read_file (fn [& _] override)) native)

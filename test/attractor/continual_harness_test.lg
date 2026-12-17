@@ -8,7 +8,8 @@
             [attractor.harness :as harness]
             [attractor.refiner :as refiner]
             [attractor.profiles :as profiles]
-            [attractor.execution :as execution]))
+            [attractor.execution :as execution]
+            [attractor.rt.error :as err]))
 
 (deftest continual-harness-session-init-and-prompt-test
   (let [h (harness/make-harness)
@@ -279,7 +280,7 @@
           (set-model session "openai/new-model")
           (is (= "new-model" (:model @session)))
           (is (= "new-model" (get-in @session [:provider_profile :model])))
-          (is (some? (try (set-model session "anthropic/other") nil (catch Object e e))))))
+          (is (some? (err/try* (set-model session "anthropic/other") nil (catch :all e e))))))
       (finally (agent/close-session! session)))))
 
 (deftest backend-parses-harness-cadence-and-keeps-dynamic-options
@@ -355,9 +356,9 @@
         registry (get-in @session [:provider_profile :tool_registry])
         before @h tools @registry]
     (try
-      (is (some? (try (harness/apply-proposal! h {:edits [{:kind "memory" :id "valid" :action "create"}
+      (is (some? (err/try* (harness/apply-proposal! h {:edits [{:kind "memory" :id "valid" :action "create"}
                                                         {:kind "tool" :id "invalid" :action "create" :content "(do 1)"}]})
-                      nil (catch Object e e))))
+                      nil (catch :all e e))))
       (is (= before @h))
       (is (= tools @registry))
       (finally (agent/close-session! session)))))
@@ -426,7 +427,7 @@
     (harness/apply-edit! h {:kind "tool" :action "create" :id "spin"
                             :content "(fn [args env] (deliver (:started env) true) (loop [] (swap! (:calls env) inc) (recur)))"})
     (let [scope (core/scope-open)
-          task (future (try (agent/process-input! session "go") (catch Object _ :stopped)))]
+          task (future (err/try* (agent/process-input! session "go") (catch :all _ :stopped)))]
       (try
         (is (= true (deref started 1000 false)))
         (agent/abort-session! session)
@@ -445,7 +446,7 @@
                                         :tool_calls [{:id "eval" :name "eval_letgo"
                                                       :arguments {"timeout_ms" 10000 "code" "(deliver (:started env) true) (loop [] (swap! (:calls env) inc) (recur))"}}]})})
         scope (core/scope-open)
-        task (future (try (agent/process-input! session "go") (catch Object _ :stopped)))]
+        task (future (err/try* (agent/process-input! session "go") (catch :all _ :stopped)))]
     (try
       (is (= true (deref started 1000 false)))
       (agent/abort-session! session)

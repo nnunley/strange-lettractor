@@ -1,0 +1,49 @@
+(ns attractor.rt.impl.lg.eval
+  "let-go implementation behind attractor.rt.eval: compiles a checked,
+   checkpointed and fully qualified form with let-go's eval. Qualified forms
+   resolve the same in every namespace, so evaluation never switches *ns*
+   (process-global on let-go)."
+  (:require [attractor.rt.impl.portable.eval-subset :as subset]
+            [attractor.rt.error]
+            [attractor.rt.json]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.text]
+            [clojure.set]
+            [clojure.string]))
+
+(def id :lg)
+
+(defn checkpoint!
+  "Throws let-go's Cancelled when the current scope is cancelled: a sleep of
+   0 ms in a cancelled scope throws it."
+  []
+  (when (scope/cancelled?) (scope/sleep 0)))
+
+(def ^:private check-sym 'attractor.rt.impl.lg.eval/checkpoint!)
+
+(defn- read-error [message]
+  (ex-info message {:category :read-error :message message}))
+
+(defn read-code
+  "Every form in code-string, as a vector. let-go's reader has no
+   read-eval (#= is a syntax error). The code is read as the body of one
+   (do ...) so #_ and comments behave as inside any form; input that closes
+   that form early, or leaves something after it, is a :read-error rather
+   than being dropped."
+  [code-string]
+  (let [forms (try (read-all-string (str "(do " code-string "\n)"))
+                   (catch Object e
+                     (throw (read-error (str "Code could not be read: " (ex-message e))))))]
+    (if (and (= 1 (count forms)) (seq? (first forms)))
+      (vec (rest (first forms)))
+      (throw (read-error (str "Code could not be read: it closes more parentheses or brackets "
+                              "than it opens, so input after its last complete form "
+                              "would be ignored."))))))
+
+(defn compile-form
+  "The value of form, which must pass subset/check; throws ex-info with the
+   violation as data before evaluating anything otherwise."
+  [form]
+  (when-let [v (subset/check form)]
+    (throw (ex-info (:message v) v)))
+  (eval (subset/qualify (subset/add-checkpoints form check-sym) #{check-sym})))

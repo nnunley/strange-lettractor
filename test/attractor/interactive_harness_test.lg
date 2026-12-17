@@ -3,7 +3,8 @@
             [attractor.hub :as hub] [attractor.agent :as agent]
             [attractor.harness :as harness] [attractor.profiles :as profiles]
             [attractor.execution :as execution] [attractor.console.session :as console]
-            [attractor.nrepl-hub :as wire] [clojure.edn :as edn] [io :as io] [os :as os]))
+            [attractor.nrepl-hub :as wire] [clojure.edn :as edn] [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 (defn req [h op fields] (deref (hub/request! h (merge {:id "test" :op op} fields)) 3000 {}))
 (defn opts [complete]
   {:session_options {:provider_profile (profiles/make-profile {:id "fixture" :model "fixture" :supports_streaming false})
@@ -194,7 +195,7 @@
     (try
       (let [id (sid h) s (get-in @(:sessions h) [id :agent])]
         (with-redefs [core/future* (fn [_] (throw (ex-info "launch failed" {:category :launch-failed})))]
-          (is (= :launch-failed (try (agent/request-refinement! s :operator {}) nil (catch Object e (:category (ex-data e)))))))
+          (is (= :launch-failed (err/try* (agent/request-refinement! s :operator {}) nil (catch :all e (:category (ex-data e)))))))
         (is (nil? @(:interactive_refinement @s)))
         (is (= true (:accepted (agent/request-refinement! s :operator {}))))
         (is (wait-for #(nil? @(:interactive_refinement @s)))))
@@ -227,7 +228,7 @@
       (let [id (sid h) s (get-in @(:sessions h) [id :agent]) original core/future* calls (atom 0)]
         (with-redefs [core/future* (fn [f] (if (= 2 (swap! calls inc))
                                            (throw (ex-info "dispatch failed" {:category :dispatch-failed})) (original f)))]
-          (is (= :dispatch-failed (try (agent/request-refinement! s :operator {}) nil (catch Object e (:category (ex-data e)))))))
+          (is (= :dispatch-failed (err/try* (agent/request-refinement! s :operator {}) nil (catch :all e (:category (ex-data e)))))))
         (is (nil? @(:refinement_owner @s)))
         (is (nil? @(:interactive_refinement @s)))
         (is (= true (:accepted (agent/request-refinement! s :operator {}))))

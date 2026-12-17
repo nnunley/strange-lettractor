@@ -20,12 +20,13 @@
             [attractor.skills :as skills]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]
+            [attractor.rt.text :as rtext]
             [clojure.core :as core]
-            [http :as http]
-            [io :as io]
-            [os :as os]
-            [json :as json]))
+            [attractor.rt.http :as rhttp]
+            [attractor.rt.env :as env]
+            [attractor.rt.json :as rjson]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (def manifest-file "mcp.edn")
 (def approvals-file-name "mcp-approvals.edn")
@@ -273,8 +274,8 @@
   manifest)
 
 (defn- parse-manifest! [text id manifest-path]
-  (let [manifest (try (edn/read-string text)
-                      (catch Object _
+  (let [manifest (err/try* (edn/read-string text)
+                      (catch :all _
                         (fail! :mcp-manifest-invalid {:server_id id :reason :manifest-not-edn
                                                      :path manifest-path})))]
     (validate-manifest! manifest id)
@@ -282,11 +283,11 @@
 
 (defn- read-or-nil [read-text path]
   (when read-text
-    (try (read-text path) (catch Object _ nil))))
+    (err/try* (read-text path) (catch :all _ nil))))
 
 (defn- present? [file-exists path]
-  (try (boolean (when file-exists (file-exists path)))
-       (catch Object _ true)))
+  (err/try* (boolean (when file-exists (file-exists path)))
+       (catch :all _ true)))
 
 (defn- manifest-info [root id read-text file-exists]
   (when (and (string? root) (not (str/blank? root)))
@@ -297,7 +298,7 @@
             (fail! :mcp-manifest-invalid {:server_id id :reason :manifest-unreadable
                                          :path manifest-path}))
           {:manifest (parse-manifest! text id manifest-path)
-           :manifest-digest (hash/sha256 text)})))))
+           :manifest-digest (rtext/sha256-hex text)})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Resolution with sticky approvals.
@@ -429,7 +430,7 @@
    :mcp-auth-failed; nothing is written anywhere."
   [transport token-endpoint client-id refresh-token & [opts]]
   (let [bounds (or opts {})
-        sender (or transport http/request)
+        sender (or transport rhttp/request)
         outcome (capacity/call!
                   (fn []
                     (sender {:method :post
@@ -447,8 +448,8 @@
                    outcome)]
     (when-not (= 200 (:status response))
       (fail! :mcp-auth-failed {:reason :refresh-rejected :status (:status response)}))
-    (let [body (try (json/read-json (str (:body response)))
-                    (catch Object _
+    (let [body (err/try* (rjson/read (str (:body response)))
+                    (catch :all _
                       (fail! :mcp-auth-failed {:reason :refresh-malformed})))]
       (when-not (non-blank-string? (get body "access_token"))
         (fail! :mcp-auth-failed {:reason :refresh-without-token}))
@@ -463,9 +464,9 @@
   "Register caller-supplied public-client metadata using the bounded auth
    transport (15s default), preserving MCP failure categories."
   [transport registration-endpoint client-metadata]
-  (try
+  (err/try*
     (auth/register-public-client transport registration-endpoint client-metadata)
-    (catch Object error
+    (catch :all error
       (let [data (ex-data error)]
         (case (:category data)
           :auth-registration-conflict (throw error)
@@ -510,11 +511,11 @@
 
 
 (defn- truncate-output [text max-bytes]
-  (let [size (count (bytes (str text)))]
+  (let [size (count (rtext/utf8-bytes (str text)))]
     (if (<= size max-bytes)
       {:text (str text) :truncated false}
       (let [marker (str "\n" result-truncation-marker)
-            room (max 0 (- max-bytes (count (bytes marker))))]
+            room (max 0 (- max-bytes (count (rtext/utf8-bytes marker))))]
         {:text (str (text/utf8-prefix (str text) room) marker)
          :truncated true}))))
 
@@ -561,7 +562,7 @@
     (loop []
       (if (compare-and-set! lock false true)
         (try (f) (finally (reset! lock false)))
-        (do (core/sleep 5)
+        (do (scope/sleep 5)
             (recur))))))
 
 (defn- refresh-material [server-ctx]
@@ -581,8 +582,8 @@
           (let [service-id (str "mcp:" (:id manifest))
                 host (auth/token-host (str (:token-endpoint manifest)))
                 store (:credential-store server-ctx)
-                stored (try ((:fetch store) {:host host :username service-id})
-                            (catch Object error
+                stored (err/try* ((:fetch store) {:host host :username service-id})
+                            (catch :all error
                               (fail! :auth-store-failed
                                      {:server_id (:id manifest)
                                       :reason :keychain-unavailable})))]
@@ -601,10 +602,10 @@
     (if (non-blank-string? (:client-id manifest))
       (:client-id manifest)
       (when (some? store)
-        (try ((:fetch store)
+        (err/try* ((:fetch store)
               (keychain-entry server-ctx
                               (auth/client-id-username (str "mcp:" (:id manifest)))))
-             (catch Object error
+             (catch :all error
                (fail! :auth-store-failed
                       {:server_id (:id manifest) :reason :keychain-unavailable})))))))
 
@@ -737,27 +738,27 @@
         refreshed-this-call (atom false)
         oauth-this-call (atom false)
         expected-token (:token @(:token-state server-ctx))
-        outcome (try
+        outcome (err/try*
                   (let [freshness (ensure-fresh-token! server-ctx)]
                     (assoc
-                      (try
+                      (err/try*
                         {:status :ok
                          :response (mcp-client/session-request!
                                      (:handle server-ctx) method params)}
-                        (catch Object error
+                        (catch :all error
                           (cond
                             (refreshable? server-ctx error)
-                            (try
+                            (err/try*
                               (try-refresh server-ctx)
                               (reset! refreshed-this-call true)
                               {:status :ok
                                :response (mcp-client/session-request!
                                            (:handle server-ctx) method params)}
-                              (catch Object refresh-error
+                              (catch :all refresh-error
                                 {:status :error :error refresh-error}))
 
                             (oauth-capable? server-ctx error)
-                            (try
+                            (err/try*
                               (let [handoff (run-oauth-handoff! server-ctx expected-token)]
                                 (reset! refreshed-this-call true)
                                 (reset! oauth-this-call true)
@@ -765,13 +766,13 @@
                                  :response (mcp-client/session-request!
                                              (:handle server-ctx) method params)
                                  :oauth-evidence (:flow-evidence handoff)})
-                              (catch Object oauth-error
+                              (catch :all oauth-error
                                 {:status :error :error oauth-error}))
 
                             :else
                             {:status :error :error error})))
                       :freshness freshness))
-                  (catch Object error
+                  (catch :all error
                     {:status :error :error error :freshness {:reused false}}))
         received-at (System/currentTimeMillis)
         base {:request-id request-id
@@ -779,7 +780,7 @@
               :tool tool-name
               :revision (str (:revision manifest))
               :manifest-digest (:manifest-digest server-ctx)
-              :args-digest (hash/sha256 (pr-str params))
+              :args-digest (rtext/sha256-hex (pr-str params))
               :timeout-ms (get-in manifest [:limits :timeout-ms])
                      :token-source (:token-env manifest)
                      :token-origin (:origin @(:token-state server-ctx))
@@ -794,13 +795,13 @@
       (let [text (extract-text (:result (:response outcome)))
             empty-label (label-output server-id tool-name (str (:revision manifest))
                                       received-at "")
-            room (max 0 (- max-bytes (count (bytes empty-label))))
+            room (max 0 (- max-bytes (count (rtext/utf8-bytes empty-label))))
             shaped (truncate-output text room)
             labeled (label-output server-id tool-name (str (:revision manifest))
                                   received-at (:text shaped))]
         (swap! (:mcp_evidence @session) conj
                (audit-entry (assoc base
-                                   :result-digest (hash/sha256 (:text shaped))
+                                   :result-digest (rtext/sha256-hex (:text shaped))
                                    :truncated (:truncated shaped)
                                    :status :ok)))
         (if (:raw? opts) (:text shaped) labeled))
@@ -825,8 +826,8 @@
    instead of degrading silently into re-handoff loops."
   (let [service-id (str "mcp:" server-id)
         host (auth/token-host (str (:token-endpoint manifest)))]
-    (try ((:fetch store) {:host host :username service-id})
-         (catch Object error
+    (err/try* ((:fetch store) {:host host :username service-id})
+         (catch :all error
            (fail! :auth-store-failed {:server_id server-id :reason :keychain-unavailable})))))
 
 (defn- admit-one-server [session resolved token-reader transport oauth-authorizer credential-store & [staged-registry]]
@@ -835,7 +836,7 @@
         stdio? (stdio-transport? manifest)
         token-env (:token-env manifest)
         refresh-env (:refresh-token-env manifest)
-        reader (or token-reader (fn [name] (os/getenv name)))
+        reader (or token-reader (fn [name] (env/getenv name)))
         token (when (non-blank-string? token-env) (reader token-env))
         env-refresh (when (non-blank-string? refresh-env) (reader refresh-env))
         keychain-refresh (when (and (str/blank? (str env-refresh))
@@ -874,12 +875,12 @@
       (let [aborted? (fn [] (boolean (:abort_signaled @session)))
             timeout-ms (get-in manifest [:limits :timeout-ms])
             handle (if stdio?
-                     (try
+                     (err/try*
                        (mcp-client/open-session
                          {:command (:command manifest)
                           :timeout-ms timeout-ms
                           :aborted? aborted?})
-                       (catch Object error
+                       (catch :all error
                          (fail! :mcp-unavailable {:server_id server-id
                                                  :reason :spawn-failed
                                                  :cause (ex-message error)})))
@@ -891,7 +892,7 @@
                          :headers (if (str/blank? (str token))
                                      {}
                                      (auth-headers token))}))]
-        (try
+        (err/try*
           (let [server-ctx {:manifest manifest
                         :manifest-digest (:manifest-digest resolved)
                         :token-state (atom {:token token :expires-at-ms nil :origin origin})
@@ -909,7 +910,7 @@
                         :transport transport
                         :oauth-authorizer (or oauth-authorizer default-oauth-authorizer)
                         :token-reader (or token-reader
-                                          (fn [name] (os/getenv name)))
+                                          (fn [name] (env/getenv name)))
                         :credential-store credential-store}
             tool-entries
             (mapv (fn [tool]
@@ -963,8 +964,8 @@
                     :token-source (:token-env manifest)
                     :redacted true
                     :approvals-used (:approval resolved)}})
-          (catch Object error
-            (try (mcp-client/close-session! handle) (catch Object _ nil))
+          (catch :all error
+            (err/try* (mcp-client/close-session! handle) (catch :all _ nil))
             (throw error)))))))
 
 (defn- require-write-approval! [resolved approvals]
@@ -985,7 +986,7 @@
     (assoc resolved :admitted-write-tools writes)))
 
 (defn mcp-config-digest [admitted]
-  (hash/sha256
+  (rtext/sha256-hex
     (pr-str (sort-by first (mapv (fn [entry] [(:server_id entry) (str (:revision entry))
                                               (:manifest-digest entry)])
                                  admitted)))))
@@ -1024,13 +1025,13 @@
           authorized (mapv #(require-write-approval! % write-approvals) resolved)
           registry (get-in @session [:provider_profile :tool_registry])
           original (when registry @registry) staged (when registry (atom original)) acquired (atom [])]
-      (try
+      (err/try*
         (doseq [server authorized]
           (swap! acquired conj (admit-one-server session server token-reader transport oauth-authorizer credential-store staged)))
         (let [admitted @acquired config-digest (mcp-config-digest (map :evidence admitted))
               lock (:lifecycle_lock @session)]
           (when lock
-            (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur))))
+            (loop [] (when-not (compare-and-set! lock false true) (scope/sleep 1) (recur))))
           (try
             (when (or (= :closed (:state @session)) (:abort_signaled @session))
               (fail! :mcp-cancelled {:reason :session-closed-during-admission}))
@@ -1048,9 +1049,9 @@
                                    (fn [] (mcp-client/close-session! handle)))) admitted))))))))
             (finally (when lock (reset! lock false))))
           {:servers (mapv :evidence admitted) :config-digest config-digest})
-        (catch Object error
+        (catch :all error
           (doseq [entry @acquired]
-            (try (mcp-client/close-session! (:handle (:server-ctx entry))) (catch Object _ nil)))
+            (err/try* (mcp-client/close-session! (:handle (:server-ctx entry))) (catch :all _ nil)))
           (throw error))))))
 
 ;; ---------------------------------------------------------------------------
@@ -1067,11 +1068,11 @@
    raw result text, :evidence (fn []) -> audit entries, :close! (fn [])}."
   [server-id & [opts]]
   (let [access (skills/local-file-access)
-        options (merge {:project-root (project-mcp-root nil (os/cwd))
+        options (merge {:project-root (project-mcp-root nil (env/cwd))
                         :user-root (user-mcp-root)
                         :read-text (:read-text access)
                         :file-exists (:file-exists access)
-                        :transport http/request
+                        :transport rhttp/request
                         :credential-store (auth/osxkeychain-store)}
                        (or opts {}))
         approvals (if (contains? options :approvals)

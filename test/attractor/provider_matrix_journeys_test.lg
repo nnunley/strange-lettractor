@@ -9,7 +9,8 @@
             [attractor.execution :as execution]
             [attractor.llm :as llm]
             [attractor.llm-contract-adapters-test :as wire]
-            [live.provider-matrix-journeys :as journeys]))
+            [live.provider-matrix-journeys :as journeys]
+            [attractor.rt.error :as err]))
 
 (def existing-row-names
   [:text :stream :structured :tool-continuation :provider-options
@@ -18,8 +19,8 @@
    :agent-loop])
 
 (deftest shared-runner-exposes-existing-journeys-in-order
-  (let [loaded? (try (require 'live.provider-matrix-journeys) true
-                     (catch Object _ false))
+  (let [loaded? (err/try* (require 'live.provider-matrix-journeys) true
+                     (catch :all _ false))
         make-journeys (when loaded? (ns-resolve 'live.provider-matrix-journeys 'journeys))]
     (is loaded? "an ordinary shared namespace is available to tests")
     (is (some? make-journeys))
@@ -273,11 +274,11 @@
                              :base_url (str root "/" provider "/" scenario)})}}))
 
 (defn- probe-status [client model prompt & [options]]
-  (try
+  (err/try*
     (llm/client-complete client
       (merge {:model model :messages [{:role :user :content prompt}]} options))
     :unexpected-success
-    (catch Object e (:status_code (ex-data e)))))
+    (catch :all e (:status_code (ex-data e)))))
 
 (deftest native-agent-fixture-rejects-changed-signed-continuations
   (wire/with-wire-server

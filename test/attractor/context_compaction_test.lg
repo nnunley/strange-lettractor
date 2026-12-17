@@ -1,8 +1,9 @@
 (ns attractor.context-compaction-test
   (:require [clojure.test :refer [deftest is]] [clojure.string :as str]
-            [attractor.agent :as agent] [attractor.llm :as llm] [json :as json] [attractor.context-management :as cm] [attractor.profiles :as profiles]))
+            [attractor.agent :as agent] [attractor.llm :as llm] [json :as json] [attractor.context-management :as cm] [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 (defn answer [text] {:message {:role :assistant :content text} :usage {:input_tokens 10 :output_tokens 5}})
-(defn caught [f] (try (f) nil (catch Object e e)))
+(defn caught [f] (err/try* (f) nil (catch :all e e)))
 (defn session [opts]
   (agent/make-session (merge {:model "mock/test" :project_docs [] :max_subagent_depth 0
                              :context_window_size 5000 :max_output_tokens 128 :context_reserve_tokens 64}

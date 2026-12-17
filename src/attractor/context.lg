@@ -2,10 +2,12 @@
   (:require [attractor.ids :as ids] [clojure.string :as str]
             [clojure.edn :as edn]
             [clojure.core :as core]
-            [json :as json]
-            [io :as io]
-            [os :as os]
-            [attractor.status :as status]))
+            [attractor.rt.json :as rjson]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.proc :as proc]
+            [attractor.status :as status]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 ;; Default file-backing threshold: 100KB
 (def file-backing-threshold (* 100 1024))
@@ -96,9 +98,9 @@
     (reduce (fn [copied [key nested-value]]
               (let [key-path (conj path :map-key)
                     copied-key
-                    (try
+                    (err/try*
                       (copy-context-value key key-path)
-                      (catch Object error
+                      (catch :all error
                         (if (= :unsupported-context-value
                                (:category (ex-data error)))
                           (unsupported-context-value! key-path)
@@ -127,9 +129,9 @@
     (reduce (fn [copied member]
               (let [member-path (conj path :set-member)
                     copied-member
-                    (try
+                    (err/try*
                       (copy-context-value member member-path)
-                      (catch Object error
+                      (catch :all error
                         (if (= :unsupported-context-value
                                (:category (ex-data error)))
                           (unsupported-context-value! member-path)
@@ -139,12 +141,12 @@
             value)
 
     :else
-    (try
+    (err/try*
       (let [copied (edn/read-string (pr-str value))]
         (if (= value copied)
           copied
           (unsupported-context-value! path)))
-      (catch Object error
+      (catch :all error
         (if (= :unsupported-context-value (:category (ex-data error)))
           (throw error)
           (unsupported-context-value! path))))))
@@ -258,7 +260,7 @@
 (defn- acquire-artifact-lock! [lock]
   (loop []
     (when-not (compare-and-set! lock false true)
-      (core/sleep 1)
+      (scope/sleep 1)
       (recur))))
 
 (defn- with-artifact-lock [store operation]
@@ -281,14 +283,14 @@
 (defn- delete-file-backed-entry! [entry]
   (when (and entry (get-in entry [:info :is_file_backed]))
     (let [path (:data entry)]
-      (when (io/file-exists? path)
-        (io/delete-file path)))))
+      (when (fs/exists? path)
+        (fs/delete path)))))
 
 (defn- validate-edn-round-trip! [data serialized]
   (let [round-tripped
-        (try
+        (err/try*
           (edn/read-string serialized)
-          (catch Object cause
+          (catch :all cause
             (throw (ex-info "Artifact value is not EDN-serializable"
                             {:category :unsupported-artifact-value
                              :cause (str cause)}))))]
@@ -298,7 +300,7 @@
     serialized))
 
 (defn- move-artifact-file! [source target]
-  (let [result (os/sh "mv" source target)]
+  (let [result (proc/sh "mv" source target)]
     (when-not (zero? (:exit result))
       (throw (ex-info "Failed to publish artifact file"
                       {:category :artifact-write-failed
@@ -317,12 +319,12 @@
   [base-dir]
   (let [path (when-not (str/blank? base-dir)
                (let [current (index-path base-dir)]
-                 (if (io/file-exists? current) current
+                 (if (fs/exists? current) current
                      (str base-dir "/artifacts/index.edn"))))]
-    (if (and path (io/file-exists? path))
-      (try (let [index (edn/read-string (io/slurp path))]
+    (if (and path (fs/exists? path))
+      (err/try* (let [index (edn/read-string (fs/slurp path))]
              (if (map? index) (or (:artifacts index) {}) {}))
-           (catch Object _ {}))
+           (catch :all _ {}))
       {})))
 
 (defn- write-index! [base-dir artifacts]
@@ -333,8 +335,8 @@
                                     [id (cond-> {:info (:info entry)}
                                           (not (get-in entry [:info :is_file_backed])) (assoc :inline (:data entry)))])
                                   artifacts))]
-      (io/mkdir dir)
-      (io/spit temp (pr-str {:artifacts persisted}))
+      (fs/mkdirs dir)
+      (fs/spit temp (pr-str {:artifacts persisted}))
       (move-artifact-file! temp path))))
 
 (defn- entries-from-index [base-dir]
@@ -380,22 +382,22 @@
               ;; can replace the old metadata file. New metadata lives in a
               ;; directory that cannot collide with an artifact filename.
               _ (when (and (not (str/blank? base-dir))
-                           (not (io/file-exists? (index-path base-dir)))
-                           (io/file-exists? (str base-dir "/artifacts/index.edn")))
+                           (not (fs/exists? (index-path base-dir)))
+                           (fs/exists? (str base-dir "/artifacts/index.edn")))
                   (write-index! base-dir (:artifacts @store)))
               stored-data
               (if is-file-backed
                 (let [art-dir (str base-dir "/artifacts")
-                      _ (io/mkdir art-dir)
+                      _ (fs/mkdirs art-dir)
                       file-path (str art-dir "/" id ".edn")
                       temp-path (str file-path ".tmp-" (ids/uuid-text))]
-                  (try
-                    (io/spit temp-path serialized)
+                  (err/try*
+                    (fs/spit temp-path serialized)
                     (move-artifact-file! temp-path file-path)
                     file-path
-                    (catch Object cause
-                      (when (io/file-exists? temp-path)
-                        (io/delete-file temp-path))
+                    (catch :all cause
+                      (when (fs/exists? temp-path)
+                        (fs/delete temp-path))
                       (throw cause))))
                 data)
               info {:id id
@@ -424,7 +426,7 @@
                            :artifact_id (str artifact-id)})))
         (let [{:keys [info data]} entry]
           (if (:is_file_backed info)
-            (edn/read-string (io/slurp data))
+            (edn/read-string (fs/slurp data))
             data))))))
 
 ;; Check if artifact exists
@@ -465,23 +467,23 @@
 (defn init-run-dir [logs-root graph]
   (let [root (or logs-root "attractor_runs/run_latest")
         art-dir (str root "/artifacts")]
-    (os/sh "mkdir" "-p" root)
-    (os/sh "mkdir" "-p" art-dir)
+    (proc/sh "mkdir" "-p" root)
+    (proc/sh "mkdir" "-p" art-dir)
     (let [manifest {:id (:id graph)
                     :goal (:goal graph)
                     :start_time (str (System/currentTimeMillis))}]
-      (io/spit (str root "/manifest.edn") (pr-str manifest)))
+      (fs/spit (str root "/manifest.edn") (pr-str manifest)))
     root))
 
 ;; Write stage artifacts (Section 5.6)
 (defn write-stage-artifacts [logs-root stage-id prompt response outcome]
   (let [stage-dir (str logs-root "/" stage-id)]
-    (os/sh "mkdir" "-p" stage-dir)
+    (proc/sh "mkdir" "-p" stage-dir)
     (when prompt
-      (io/spit (str stage-dir "/prompt.md") (str prompt)))
+      (fs/spit (str stage-dir "/prompt.md") (str prompt)))
     (when response
-      (io/spit (str stage-dir "/response.md") (str response)))
-    (io/spit (str stage-dir "/status.json")
+      (fs/spit (str stage-dir "/response.md") (str response)))
+    (fs/spit (str stage-dir "/status.json")
              (status/outcome->status-json outcome))
     stage-dir))
 
@@ -519,7 +521,7 @@
 
           (some? (:parameters checkpoint))
           (assoc :parameters (:parameters checkpoint)))]
-    (io/spit path (pr-str checkpoint-data))
+    (fs/spit path (pr-str checkpoint-data))
     checkpoint))
 
 (defn- checkpoint-field [data field]
@@ -529,10 +531,10 @@
 
 ;; Load a checkpoint (Section 5.3)
 (defn load-checkpoint [path]
-  (let [raw (io/slurp path)
-        data (try
+  (let [raw (fs/slurp path)
+        data (err/try*
                (edn/read-string raw)
-               (catch Object _ (json/read-json raw)))
+               (catch :all _ (rjson/read raw)))
         context-values (or (checkpoint-field data :context_values)
                            (checkpoint-field data :context)
                            {})]

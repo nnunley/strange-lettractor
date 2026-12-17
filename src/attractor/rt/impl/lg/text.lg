@@ -1,0 +1,50 @@
+(ns attractor.rt.impl.lg.text
+  "let-go implementation of the text capabilities that need the host:
+   UTF-8 bytes and their decoding, SHA-256 and the clocks."
+  (:require [hash :as hash]
+            [io :as io]))
+
+(def id :lg)
+
+(defn utf8-bytes
+  "The UTF-8 bytes of a string; a byte array passes through unchanged."
+  [s-or-bytes]
+  (bytes s-or-bytes))
+
+(defn utf8-string
+  "The string of the UTF-8 byte array bs. let-go has no direct conversion;
+   writing the bytes into an io buffer and reading it back as a string is
+   the host's own byte-to-string path."
+  [bs]
+  (let [buffer (io/buffer)]
+    (.Write buffer bs)
+    (io/buffer-str buffer)))
+
+(defn sha256-hex
+  "Lowercase hex SHA-256 of the UTF-8 bytes of s."
+  [s]
+  (hash/sha256 s))
+
+(defn now-ms
+  "Milliseconds since the Unix epoch."
+  []
+  (System/currentTimeMillis))
+
+(defn nanotime
+  "Monotonic nanosecond clock; only differences are meaningful."
+  []
+  (System/nanoTime))
+
+;; The core codec, captured before this namespace defines its own names.
+(def ^:private native-base64-encode base64-encode)
+(def ^:private native-base64-decode base64-decode)
+
+(defn base64-encode
+  "Standard padded base64 of a byte array or string, using let-go's native codec."
+  [bytes-or-string]
+  (native-base64-encode bytes-or-string))
+
+(defn base64-decode
+  "Byte array of standard padded base64 text, using let-go's native codec."
+  [s]
+  (native-base64-decode s))

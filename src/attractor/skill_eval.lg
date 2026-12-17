@@ -18,9 +18,8 @@
             [attractor.llm :as llm]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]
-            [io :as io]
-            [os :as os]))
+            [attractor.rt.text :as text]
+            [attractor.rt.error :as err]))
 
 (def default-policy
   "Default comparison policy. Only behavioral regressions hold promotion:
@@ -108,7 +107,7 @@
 (defn corpus-digest
   "Stable digest over corpus data. Identical corpora compare equal."
   [corpus]
-  (hash/sha256 (pr-str corpus)))
+  (text/sha256-hex (pr-str corpus)))
 
 (defn holdout-tasks
   "The evaluation subset: tasks whose split is holdout, in corpus order."
@@ -187,7 +186,7 @@
 
 (defn- prompt-bytes-of [request]
   (let [text (get-in request [:messages 0 :content])]
-    (if (string? text) (count (bytes text)) 0)))
+    (if (string? text) (count (text/utf8-bytes text)) 0)))
 
 ;; ---------------------------------------------------------------------------
 ;; Single task run.
@@ -217,14 +216,14 @@
     gates))
 
 (defn- run-custom-gate [gate summary]
-  (try
+  (err/try*
     (let [stripped (assoc summary :final-text (strip-mcp-blocks (:final-text summary)))
           outcome ((:fn gate) stripped)]
       (if (map? outcome)
         {:gate :custom :id (:id gate) :pass (boolean (:pass outcome))
          :detail (str (:detail outcome))}
         {:gate :custom :id (:id gate) :pass (boolean outcome) :detail "custom"}))
-    (catch Object error
+    (catch :all error
       {:gate :custom :id (:id gate) :pass false
        :detail (str "gate threw: " (ex-message error))})))
 
@@ -256,8 +255,8 @@
   (validate-run-args! task selection session-opts)
   (let [gates (validate-custom-gates! custom-gates)
         t0 (System/currentTimeMillis)
-        outcome (try (drive-session task selection session-opts complete-fn)
-                     (catch Object error
+        outcome (err/try* (drive-session task selection session-opts complete-fn)
+                     (catch :all error
                        {:status :error :error (ex-message error)
                         :final-text "" :history [] :request nil
                         :skills-config-digest nil}))
@@ -431,7 +430,7 @@
   "Stable digest over a report. Wall-clock latency is observed but
    excluded, so reruns compare equal."
   [report]
-  (hash/sha256
+  (text/sha256-hex
     (pr-str (-> report
                 (dissoc :digest)
                 (assoc :runs (mapv #(dissoc % :latency-ms) (:runs report)))))))

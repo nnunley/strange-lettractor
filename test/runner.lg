@@ -15,13 +15,22 @@
   (:require [clojure.test :as test]
             [clojure.string :as str]
             [os :as os]
-            [harness.deadline :as deadline]))
+            [harness.deadline :as deadline]
+            [harness.discovery :as discovery]))
+
+(defn- list-dir
+  "Entries of test/<dir> as paths relative to test/; a missing directory is empty."
+  [dir]
+  (let [r (os/sh "ls" (str "test/" dir))]
+    (if (zero? (:exit r))
+      (->> (str/split (str (:out r)) #"\n")
+           (remove str/blank?)
+           (map #(str dir "/" %)))
+      [])))
 
 (defn- all-test-namespaces []
-  (->> (str/split (str (:out (os/sh "ls" "test/attractor"))) #"\n")
-       (filter #(str/ends-with? % "_test.lg"))
-       sort
-       (mapv #(str "attractor." (str/replace (subs % 0 (- (count %) 3)) "_" "-")))))
+  (discovery/test-namespaces
+    (concat (list-dir "attractor") (list-dir "conformance"))))
 
 (defn -main [& raw-args]
   (let [all? (boolean (some #(= "--all" %) raw-args))

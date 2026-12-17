@@ -7,7 +7,9 @@
             [attractor.workflow :as workflow]
             [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [clojure.walk :as walk]
-            [hash :as hash] [io :as io] [os :as os] [json :as json]))
+            [attractor.rt.text :as text] [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [attractor.rt.json :as rjson]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [message & [data]]
   (throw (ex-info message (merge {:category :co-learning-invalid} data))))
@@ -17,23 +19,23 @@
   (and (number? x) (<= (- Double/MAX_VALUE) x Double/MAX_VALUE)))
 (defn- quote-shell [s] (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
 (defn- mkdir! [path]
-  (let [r (os/sh "mkdir" "-p" "-m" "700" path)]
+  (let [r (proc/sh "mkdir" "-p" "-m" "700" path)]
     (ensure! (= 0 (:exit r)) (str "Cannot create " path))
-    (ensure! (= 0 (:exit (os/sh "chmod" "700" path))) "Cannot protect training directory")))
+    (ensure! (= 0 (:exit (proc/sh "chmod" "700" path))) "Cannot protect training directory")))
 (defn- write! [path value]
   (let [tmp (str path "." (random-uuid) ".tmp")]
     (let [text (pr-str value)]
-      (ensure! (<= (count (bytes text)) 16777216) "Training journal exceeds 16 MiB")
-      (io/spit tmp text))
-    (os/rename tmp path)
+      (ensure! (<= (count (text/utf8-bytes text)) 16777216) "Training journal exceeds 16 MiB")
+      (fs/spit tmp text))
+    (fs/rename tmp path)
     value))
-(defn- read! [path] (edn/read-string (io/slurp path)))
+(defn- read! [path] (edn/read-string (fs/slurp path)))
 (defn- bounded-file [path limit]
-  (let [stat (os/stat path)]
+  (let [stat (fs/stat path)]
     (ensure! (and stat (not (:dir? stat)) (<= (:size stat) limit))
              (str "Missing, non-file or oversized artifact: " path))
-    (io/slurp path)))
-(defn- digest [path config] (hash/sha256 (bounded-file path (:max_artifact_bytes config))))
+    (fs/slurp path)))
+(defn- digest [path config] (text/sha256-hex (bounded-file path (:max_artifact_bytes config))))
 (defn- environment-state [config]
   (into {} (map (fn [path] [path (digest path config)]) (:environment_files config))))
 
@@ -85,18 +87,18 @@
     c))
 
 (defn- check! [options]
-  (when (or (core/scope-cancelled?) (when-let [cancelled? (:cancelled? options)] (cancelled?)))
+  (when (or (scope/cancelled?) (when-let [cancelled? (:cancelled? options)] (cancelled?)))
     (throw (ex-info "Co-learning cancelled" {:category :cancelled}))))
 
 (defn- invoke-stage! [config options environment stage prefix payload]
   (check! options)
   (let [environment-before (environment-state config)
         request (assoc payload :stage (name stage))
-        request (assoc request :request_id (hash/sha256 (workflow/canonical-edn request)))
+        request (assoc request :request_id (text/sha256-hex (workflow/canonical-edn request)))
         input (str prefix ".request.json") output (str prefix ".response.json")
-        encoded (json/write-json request)
-        _ (ensure! (<= (count (bytes encoded)) (:max_artifact_bytes config)) "Adapter request exceeds artifact limit")
-        _ (io/spit input encoded)
+        encoded (rjson/write request)
+        _ (ensure! (<= (count (text/utf8-bytes encoded)) (:max_artifact_bytes config)) "Adapter request exceeds artifact limit")
+        _ (fs/spit input encoded)
         ;; A unique output name prevents a failed retry from accepting old output.
         fresh-output (str output "." (random-uuid))
         command (str/join " " (map quote-shell (concat (get-in config [:commands stage]) [input fresh-output])))
@@ -113,10 +115,10 @@
           (write! (str prefix ".failure.edn") result)
           (fail! (str "Adapter failed: " (name stage)) {:stage stage :exit_code (:exit_code result)}))
         (let [response (walk/keywordize-keys
-                         (json/read-json (bounded-file fresh-output (:max_artifact_bytes config))))]
+                         (rjson/read (bounded-file fresh-output (:max_artifact_bytes config))))]
           (ensure! (= environment-before (environment-state config)) "Training adapter changed task environment")
           (ensure! (= (:request_id request) (:request_id response)) "Adapter response belongs to another request")
-          (os/rename fresh-output output)
+          (fs/rename fresh-output output)
           response))
       (finally (owner/finish! operation)))))
 
@@ -199,11 +201,11 @@
   [raw-config & [raw-options]]
   (let [config (validate-config raw-config) options (or raw-options {})
         root (:root config) state-path (str root "/state.edn") lock (str root "/writer.lock")
-        fingerprint (hash/sha256 (workflow/canonical-edn config))]
+        fingerprint (text/sha256-hex (workflow/canonical-edn config))]
     (mkdir! root)
-    (ensure! (= 0 (:exit (os/sh "mkdir" "-m" "700" lock))) "Co-learning run is already owned; recover a stale lock explicitly")
+    (ensure! (= 0 (:exit (proc/sh "mkdir" "-m" "700" lock))) "Co-learning run is already owned; recover a stale lock explicitly")
     (try
-      (let [initial (if (io/file-exists? state-path)
+      (let [initial (if (fs/exists? state-path)
                       (read! state-path)
                       {:schema 1 :run_id (str (random-uuid)) :config_sha256 fingerprint
                        :iteration 0 :active_checkpoint (:initial_checkpoint config)
@@ -288,17 +290,17 @@
                         (write! (str directory "/result.edn") (assoc state :activated_model model))
                         (recur (write! state-path next)))))))
               (finally (agent/close-session! session))))))
-      (finally (os/sh "rmdir" lock)))))
+      (finally (proc/sh "rmdir" lock)))))
 
 (defn make-handler []
   (fn [node _context _graph _logs-root]
-    (try
+    (err/try*
       (let [path (get-in node [:attrs :co_learning.config])
             _ (ensure! (and (string? path) (seq path)) "co_learning.config is required")
             state (run! (read! path) {:cancelled? (:cancelled? node)})]
         {:status :success :notes "Co-learning completed"
          :context_updates {"co_learning.checkpoint" (:active_checkpoint state)
                            "co_learning.iterations" (:iteration state)}})
-      (catch Object e
+      (catch :all e
         {:status (if (= :cancelled (:category (ex-data e))) :cancelled :fail)
          :failure_reason (str e)}))))

@@ -1,22 +1,22 @@
 (ns attractor.anthropic-modern-model-contract-test
-  (:require [clojure.test :refer [deftest is]] [json :as json] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [json :as json] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (defn- captured-request [invoke options]
   (let [payload (atom nil)]
-    (try (invoke (merge {:model "claude-fable-5-1" :api_key "fixture-only" :messages []
+    (err/try* (invoke (merge {:model "claude-fable-5-1" :api_key "fixture-only" :messages []
                          :transport (fn [request]
                                       (reset! payload (json/read-json (:body request)))
                                       (throw (ex-info "captured" {:category :fixture-capture})))} options))
-         (catch Object _ nil))
+         (catch :all _ nil))
     @payload))
 
 (deftest fable-rejects-incompatible-explicit-thinking
   (doseq [thinking [{:type "disabled"} {:type "enabled" :budget_tokens 1024}]]
-    (let [error (try (llm/anthropic-complete
+    (let [error (err/try* (llm/anthropic-complete
                       {:model "claude-fable-5-1" :api_key "fixture-only" :messages []
                        :provider_options {:anthropic {:thinking thinking}}
                        :transport (fn [_] (throw (ex-info "transport reached" {:category :transport-reached})))})
-                     nil (catch Object e e))]
+                     nil (catch :all e e))]
       (is (= :invalid-request (:category (ex-data error))))
       (is (false? (:retryable (ex-data error)))))))
 
@@ -30,10 +30,10 @@
 (deftest fable-forced-tool-choice-is-rejected-before-transport
   (doseq [invoke [llm/anthropic-complete llm/anthropic-stream]
           choice [{:mode "required"} {:mode "named" :tool_name "lookup"}]]
-    (let [error (try (invoke {:model "claude-fable-5-1" :api_key "fixture-only" :messages []
+    (let [error (err/try* (invoke {:model "claude-fable-5-1" :api_key "fixture-only" :messages []
                               :tool_choice choice
                               :transport (fn [_] (throw (ex-info "transport reached" {:category :transport-reached})))})
-                     nil (catch Object e e))]
+                     nil (catch :all e e))]
       (is (= :unsupported-tool-choice (:category (ex-data error))))
       (is (false? (:retryable (ex-data error)))))))
 
@@ -47,17 +47,17 @@
 (deftest opus-5-5-rejects-forced-choice-and-disabled-thinking-before-transport
   (doseq [invoke [llm/anthropic-complete llm/anthropic-stream]]
     (let [choice-error
-          (try (invoke {:model "claude-opus-5-5" :api_key "fixture-only" :messages []
+          (err/try* (invoke {:model "claude-opus-5-5" :api_key "fixture-only" :messages []
                         :tool_choice {:mode "required"}
                         :transport (fn [_] (throw (ex-info "transport reached"
                                                            {:category :transport-reached})))})
-               nil (catch Object e e))
+               nil (catch :all e e))
           thinking-error
-          (try (invoke {:model "claude-opus-5-5" :api_key "fixture-only" :messages []
+          (err/try* (invoke {:model "claude-opus-5-5" :api_key "fixture-only" :messages []
                         :provider_options {:anthropic {:thinking {:type "disabled"}}}
                         :transport (fn [_] (throw (ex-info "transport reached"
                                                            {:category :transport-reached})))})
-               nil (catch Object e e))]
+               nil (catch :all e e))]
       (is (= :unsupported-tool-choice (:category (ex-data choice-error))))
       (is (false? (:retryable (ex-data choice-error))))
       (is (= :invalid-request (:category (ex-data thinking-error))))

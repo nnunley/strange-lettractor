@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]
             [attractor.schema.resources :as resources]
             [attractor.schema.uri :as uri]
-            [attractor.schema.trusted-metas :as trusted]))
+            [attractor.schema.trusted-metas :as trusted]
+            [attractor.rt.error :as err]))
 
 (def standard-uri "https://json-schema.org/draft/2020-12/schema")
 (def ^:private trusted-meta-state
@@ -261,8 +262,8 @@
 
 (defn- check-pattern! [pattern]
   (when (string? pattern)
-    (try (re-pattern pattern)
-         (catch Object _ (invalid! (str "Invalid schema regular expression: " pattern))))))
+    (err/try* (re-pattern pattern)
+         (catch :all _ (invalid! (str "Invalid schema regular expression: " pattern))))))
 
 (defn- semantic-patterns! [schema dialect vocabularies active-keyword? & [nested?]]
   (when (and (map? schema) (or (not nested?) (nil? (field schema :$id))))

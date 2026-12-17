@@ -1,0 +1,148 @@
+(ns attractor.rt.impl.lg.proc
+  "let-go host half of attractor.rt.proc.
+
+   Plain calls go straight to os/sh. Calls with opts start the program with
+   os/exec and feed :in through os/with-stdin, so stdin text never reaches
+   any argv. os/exec cannot set a child's directory or environment, so :dir
+   and :env run the program under /bin/sh with the fixed script `wrapper`,
+   whose argv holds only a nonce, a file path, the directory and the
+   program's own argv. :env values go to a temp file that mktemp creates
+   with mode 0600; the script sources and deletes it, and it is deleted
+   again here in finally (or at once if writing it fails). Children inherit the process environment, which
+   attractor.rt.env/setenv! writes, so the overlay needs no handling here."
+  (:require [os :as os]
+            [io :as io]
+            [syscall :as syscall]
+            [clojure.string :as str]))
+
+(def id :lg)
+
+(defn- start-failed [message cause]
+  (ex-info message {:category :process-start-failed} cause))
+
+(defn- plain-result [r]
+  {:exit (:exit r) :out (:out r) :err (:err r)})
+
+(defn sh-direct
+  "os/sh on args as given; rethrows a failure to start as :process-start-failed."
+  [args]
+  (let [r (try (apply os/sh args)
+               (catch Object e (throw (start-failed (ex-message e) e))))]
+    (plain-result r)))
+
+(defn- exec
+  "Runs argv with os/exec, in (when non-nil) on stdin, and returns
+   {:exit :out :err}. A failure to start throws :process-start-failed with
+   the native message; its cause carries the native error as :native."
+  [argv in]
+  (let [cmd (apply os/exec argv)
+        _ (when (some? in) (os/with-stdin cmd (str in)))
+        out-pipe (.StdoutPipe cmd)
+        err-pipe (.StderrPipe cmd)
+        start-error (.Start cmd)]
+    (when (some? start-error)
+      (let [message (.Error start-error)]
+        (throw (start-failed message (ex-info message {:native start-error})))))
+    ;; Both pipes are drained before Wait, which closes them.
+    (let [err-text (clojure.core/future (io/slurp err-pipe))
+          out (io/slurp out-pipe)
+          err @err-text
+          wait-error (.Wait cmd)]
+      {:exit (if (some? wait-error) (.ExitCode wait-error) 0)
+       :out out
+       :err err})))
+
+(def ^:private reserved-prefix
+  "Prefix of every variable the wrapper script uses. :env keys may not use it,
+   so sourcing the caller's environment cannot change the script's state."
+  "__attractor_")
+
+(def ^:private wrapper
+  "Positional arguments: nonce, env file (or empty), directory (or empty),
+   then the program's argv. It changes directory first, then sources and
+   deletes the env file (rm by absolute path, so an :env PATH cannot hide
+   it), then checks that the program exists: a path must be an executable
+   file, and a bare name must name one in a directory of PATH as the child
+   will see it (searched by hand: command -v answers a builtin such as echo
+   with its bare name, while exec runs the file on PATH). Its own variables
+   all start with reserved-prefix, which no :env key may, so the child sees
+   exactly the caller's values and they cannot steer the script. A failure
+   prints the nonce line and a message on stderr and exits 127. A program
+   cannot print the nonce first, so that pair never comes from the program
+   itself."
+  (str "__attractor_fail() { printf '%s\\n%s\\n' \"$__attractor_n\" \"$1\" >&2; exit 127; }; "
+       "__attractor_n=$1 __attractor_f=$2 __attractor_d=$3; shift 3; "
+       "if [ -n \"$__attractor_d\" ]; then cd \"$__attractor_d\" 2>/dev/null "
+       "|| __attractor_fail \"chdir $__attractor_d: cannot change directory\"; fi; "
+       "if [ -n \"$__attractor_f\" ]; then . \"$__attractor_f\" "
+       "|| __attractor_fail \"cannot load the environment\"; /bin/rm -f \"$__attractor_f\"; fi; "
+       "case $1 in "
+       "*/*) { [ -f \"$1\" ] && [ -x \"$1\" ]; } || __attractor_fail \"$1: no such executable file\" ;; "
+       "*) __attractor_p=; __attractor_o=$IFS; IFS=:; set -f; "
+       "for __attractor_x in $PATH; do "
+       "if [ -f \"${__attractor_x:-.}/$1\" ] && [ -x \"${__attractor_x:-.}/$1\" ]; then __attractor_p=1; break; fi; done; "
+       "set +f; IFS=$__attractor_o; "
+       "[ -n \"$__attractor_p\" ] || __attractor_fail \"$1: executable file not found in \\$PATH\" ;; "
+       "esac; "
+       "exec \"$@\""))
+
+(defn quote-shell
+  "s as one single-quoted /bin/sh word."
+  [s]
+  (str "'" (str/replace (str s) "'" "'\\''") "'"))
+
+(defn- env-file-text [env-map]
+  (doseq [k (keys env-map)]
+    (when-not (re-matches #"[A-Za-z_][A-Za-z0-9_]*" (str k))
+      (throw (ex-info (str "invalid environment variable name: " k) {:name k})))
+    (when (str/starts-with? (str k) reserved-prefix)
+      (throw (ex-info (str "reserved environment variable name: " k) {:name k}))))
+  (apply str (for [[k v] env-map] (str "export " k "=" (quote-shell v) "\n"))))
+
+(defn- env-file!
+  "A new temp file, mode 0600 from mktemp before anything is written, holding
+   env-map as export lines."
+  [env-map]
+  (let [text (env-file-text env-map)
+        r (sh-direct ["/usr/bin/mktemp" (str (os/temp-dir) "/attractor-proc-env.XXXXXX")])
+        path (str/trim (:out r))]
+    (when-not (and (= 0 (:exit r)) (seq path))
+      (throw (start-failed (str "cannot create a temp file: " (str/trim (:err r))) nil)))
+    (try (spit path text)
+         (catch Object e (os/delete-tree path) (throw e)))
+    path))
+
+(defn- shell-dir
+  "dir as the script's cd sees it: absolute or ./-relative, so cd neither
+   parses it as an option nor searches CDPATH."
+  [dir]
+  (if (or (str/starts-with? dir "/") (str/starts-with? dir "./")) dir (str "./" dir)))
+
+(defn- exec-wrapped [opts args]
+  (let [nonce (str "attractor-proc-" (re-find #"[0-9a-f-]{36}" (str (random-uuid))))
+        env-map (:env opts)
+        file (when (seq env-map) (env-file! env-map))]
+    (try
+      (let [r (exec (concat ["/bin/sh" "-c" wrapper "sh" nonce (or file "")
+                             (if (some? (:dir opts)) (shell-dir (str (:dir opts))) "")]
+                            args)
+                    (:in opts))
+            marker (str nonce "\n")]
+        (if (and (= 127 (:exit r)) (str/starts-with? (:err r) marker))
+          (let [message (str/trim (subs (:err r) (count marker)))]
+            (throw (start-failed message (ex-info message {:exit 127 :err (:err r)}))))
+          r))
+      (finally
+        (when file (os/delete-tree file))))))
+
+(defn sh-opts
+  "Runs args with opts (:dir, :env, :in): directly when only :in is given,
+   under the wrapper script when :dir or :env is."
+  [opts args]
+  (if (or (some? (:dir opts)) (seq (:env opts)))
+    (exec-wrapped opts args)
+    (exec args (:in opts))))
+
+(defn exit [code] (os/exit code))
+
+(defn pid [] (syscall/getpid))

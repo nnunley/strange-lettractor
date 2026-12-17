@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]] [json :as json]
             [attractor.development-workflow :as development]
             [attractor.handlers :as handlers] [attractor.pipeline :as pipeline]
-            [attractor.context :as context] [os :as os]))
+            [attractor.context :as context] [os :as os]
+            [attractor.rt.error :as err]))
 
 (def task {:objective "Implement reading" :requirements [{:id "R1" :text "Read files"}]
            :context "source" :acceptance ["Read tests pass"]})
@@ -98,7 +99,7 @@
   (let [calls (atom 0)]
     (doseq [limit [-1 5 "1"]]
       (is (= :invalid-repair-limit
-             (try (development/compile-plan task (fn [_] (swap! calls inc) {:kind :leaf})
+             (err/try* (development/compile-plan task (fn [_] (swap! calls inc) {:kind :leaf})
                                             admission {:max_repairs limit}) nil
-                  (catch Object e (:reason (ex-data e)))))))
+                  (catch :all e (:reason (ex-data e)))))))
     (is (= 0 @calls))))

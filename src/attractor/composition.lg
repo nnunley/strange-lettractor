@@ -3,8 +3,8 @@
             [clojure.string :as str]
             [attractor.context :as context]
             [attractor.workflow :as workflow]
-            [io :as io]
-            [os :as os]))
+            [attractor.rt.fs :as fs]
+            [attractor.rt.error :as err]))
 
 (defn- attribute [entity k]
   (if (contains? (:attrs entity) k) (get (:attrs entity) k) (get entity k)))
@@ -30,8 +30,8 @@
     {}
     (do
       (when (not (string? s)) (invalid "must be an EDN map string"))
-      (let [forms (try (edn/read-all-string s)
-                       (catch Object e (invalid (str "unreadable mapping: " (ex-message e)))))]
+      (let [forms (err/try* (edn/read-all-string s)
+                       (catch :all e (invalid (str "unreadable mapping: " (ex-message e)))))]
         (when (not= 1 (count forms)) (invalid "must contain exactly one EDN map"))
         (let [m (first forms)]
           (when-not (map? m) (invalid "must be an EDN map"))
@@ -90,16 +90,16 @@
   "Resolve a subpipeline stage directory without following an escaping symlink.
    Used before engine status-file cleanup as well as child publication."
   [logs-root node-id]
-  (let [parent (os/canonical-path logs-root)
+  (let [parent (fs/canonical-path logs-root)
         node-dir (str parent "/" (node-directory-component node-id))]
     (doseq [[directory entry] [[parent (node-directory-component node-id)]
                               [node-dir "status.json"] [node-dir "children"]]]
       ;; Directory entries include dangling symlinks, unlike file-exists? (stat).
       ;; A present but unresolvable entry is rejected before cleanup or writes.
-      (when (and (io/file-exists? directory)
-                 (some #(= entry %) (os/ls directory)))
-        (let [resolved (try (os/canonical-path (str directory "/" entry))
-                            (catch Object _ nil))]
+      (when (and (fs/exists? directory)
+                 (some #(= entry %) (fs/ls directory)))
+        (let [resolved (err/try* (fs/canonical-path (str directory "/" entry))
+                            (catch :all _ nil))]
           (when-not (and resolved (str/starts-with? resolved (str parent "/")))
             (throw (ex-info "Subpipeline child directory escapes parent run"
                             {:status :fail :retryable false :category :subpipeline_configuration_error}))))))
@@ -111,8 +111,8 @@
                              (ids/uuid-text)))
         children-dir (str node-dir "/children")
         child (str children-dir "/" uuid)]
-    (when (and (io/file-exists? children-dir)
-               (some #(= uuid %) (os/ls children-dir)))
+    (when (and (fs/exists? children-dir)
+               (some #(= uuid %) (fs/ls children-dir)))
       (throw (ex-info "Subpipeline child directory already exists"
                       {:status :fail :retryable false :category :subpipeline_configuration_error})))
     child))
@@ -133,9 +133,9 @@
         (throw (ex-info "Missing mapped value"
                         (missing-mapping node-id direction source destination))))
       (let [copied
-            (try
+            (err/try*
               (get (context/ctx-snapshot (context/make-context {source (get values source)})) source)
-              (catch Object error
+              (catch :all error
                 (let [data (ex-data error)]
                   (if (= :unsupported-context-value (:category data))
                     (throw (ex-info "Subpipeline mapping contains an unsupported context value"
@@ -163,7 +163,7 @@
           execute (:execute-subpipeline options)]
       (if-not (and parent-plan reference child-plan execute)
         (unconfigured-handler node ctx graph logs-root)
-        (try
+        (err/try*
           (let [captured-node (get-in parent-plan [:graph :nodes (:id node)])
                 config (:config (node-config captured-node (:graph parent-plan)))]
             (when-not config
@@ -189,7 +189,7 @@
                 (assoc outcome :context_updates
                        (mapped-values (:id node) :output (:output-map config) (:values @child-ctx)))
                 :else outcome)))
-          (catch Object error
+          (catch :all error
             (let [data (ex-data error)]
               (if (#{:subpipeline_mapping_error :subpipeline_configuration_error} (:category data))
                 (merge {:status :fail :retryable false :failure_reason (ex-message error)} data)

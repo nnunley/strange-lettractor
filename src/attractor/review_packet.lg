@@ -1,6 +1,7 @@
 (ns attractor.review-packet
   (:require [attractor.handlers :as handlers] [clojure.string :as str]
-            [io :as io] [os :as os] [json :as json]))
+            [attractor.rt.fs :as fs] [attractor.rt.json :as rjson]
+            [attractor.rt.text :as text]))
 
 (defn- reject! [category]
   (throw (ex-info (str "Review packet: " (name category)) {:category category})))
@@ -19,7 +20,7 @@
         _ (when-not (and (string? root) (not (str/blank? root))
                          (integer? limit) (pos? limit) (integer? max-files) (pos? max-files))
             (reject! :review_configuration_invalid))
-        bounded (fn [s] (when (> (count (bytes s)) limit) (reject! :review_packet_too_large)) s)
+        bounded (fn [s] (when (> (count (text/utf8-bytes s)) limit) (reject! :review_packet_too_large)) s)
         command (fn [cmd]
                   (check!)
                   (let [result (handlers/handle-tool
@@ -32,10 +33,10 @@
         read-artifact (fn [path]
                         (check!)
                         (let [path (if (str/starts-with? path "/") path (str root "/" path))
-                              stat (os/stat path)]
+                              stat (fs/stat path)]
                           (when (or (nil? stat) (:dir? stat)) (reject! :review_packet_artifact_missing))
                           (when (> (:size stat) limit) (reject! :review_packet_too_large))
-                          (bounded (io/slurp path))))
+                          (bounded (fs/slurp path))))
         snapshot (fn []
                    (let [task (read-artifact (get options :task_file "attractor_runs/task-runner/task.md"))
                          verification (read-artifact (get options :verification_file "attractor_runs/task-runner/state/verify.log"))
@@ -49,7 +50,7 @@
                                           (command (str git "diff --no-index --no-ext-diff --no-textconv --binary -- /dev/null "
                                                         (quote-shell path)
                                                         "; result=$?; [ \"$result\" -eq 1 ] || exit \"$result\""))}) paths)]
-                     (bounded (json/write-json {:base_revision revision :task task :verification_log verification
+                     (bounded (rjson/write {:base_revision revision :task task :verification_log verification
                                                 :tracked_patch tracked :untracked_patches patches}))))
         first-packet (snapshot)
         second-packet (snapshot)]

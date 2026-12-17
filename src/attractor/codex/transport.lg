@@ -7,48 +7,45 @@
    bounded framing decoder and hands complete frames to :on-message; any
    protocol failure is reported once through :on-failure and the transport is
    then only good for close!."
-  (:require [clojure.string :as str] [clojure.core :as core] [os :as os] [io :as io] [json :as json]
-            [attractor.codex.framing :as framing]))
+  (:require [clojure.string :as str] [clojure.core :as core] [attractor.rt.proc :as proc] [attractor.rt.json :as rjson]
+            [attractor.codex.framing :as framing]
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.io :as rio]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.wait :as wait]))
 
 (def ^:private max-stderr-bytes 65536)
 (defn- fail! [kind message & [data]]
   (throw (ex-info message (merge {:category :codex-transport :kind kind} data))))
 (defn- sh! [& args]
-  (let [r (apply os/sh args)]
+  (let [r (apply proc/sh args)]
     (when-not (= 0 (:exit r)) (fail! :shell (str "command failed: " (str/join " " args)) {:stderr (:err r)}))
     (:out r)))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
-(defn- read-file-trim [path] (when (os/stat path) (str/trim (io/slurp path))))
-
-(defn- json-safe
-  ;; The JSON writer expects keyword object keys at every depth (#817).
-  [value]
-  (cond
-    (map? value) (into {} (map (fn [[k v]] [(keyword (name k)) (json-safe v)]) value))
-    (sequential? value) (mapv json-safe value)
-    :else value))
+(defn- read-file-trim [path] (when (fs/stat path) (str/trim (fs/slurp path))))
 
 (defn- report-failure! [transport error]
   (when (compare-and-set! (:failed transport) nil error)
-    (try ((:on-failure transport) error) (catch Object _ nil))))
+    (err/try* ((:on-failure transport) error) (catch :all _ nil))))
 
 (defn- reader-loop! [transport]
   (let [{:keys [decoder on-message stdout stderr exit-file]} transport
         reader (atom nil)]
-    (try
+    (err/try*
       ;; Opened inside the try: this runs in a future, which would swallow
       ;; the throw and leave every pending request waiting for its deadline.
-      (reset! reader (io/open stdout :read))
+      (reset! reader (rio/open stdout :read))
       (loop []
         (when-not @(:closing transport)
-          (let [exited-before-read (some? (os/stat exit-file))]
-            (when (> (or (:size (os/stat stderr)) 0) max-stderr-bytes)
+          (let [exited-before-read (some? (fs/stat exit-file))]
+            (when (> (or (:size (fs/stat stderr)) 0) max-stderr-bytes)
               (fail! :stderr-overflow "Child stderr exceeded 64 KiB"))
-            (if-let [chunk (core/read-bytes @reader 4096)]
+            (if-let [chunk (rio/read-bytes @reader 4096)]
               (do
-                (doseq [frame (framing/feed! decoder (seq (bytes chunk)))]
-                  (try (on-message (:message frame))
-                       (catch Object e (fail! :callback "on-message callback failed" {:cause (str e)}))))
+                (doseq [frame (framing/feed! decoder (seq chunk))]
+                  (err/try* (on-message (:message frame))
+                       (catch :all e (fail! :callback "on-message callback failed" {:cause (str e)}))))
                 (recur))
               (if exited-before-read
                 (do (framing/finish! decoder)
@@ -60,11 +57,11 @@
                       (ex-info "Child process exited while transport open"
                                {:category :codex-transport
                                 :kind :child-exited
-                                :exit_code (try (some-> (read-file-trim exit-file) parse-long)
-                                                (catch Object _ nil))})))
-                (do (core/sleep 5) (recur)))))))
-      (catch Object e (report-failure! transport e))
-      (finally (when @reader (io/close! @reader))))))
+                                :exit_code (err/try* (some-> (read-file-trim exit-file) parse-long)
+                                                (catch :all _ nil))})))
+                (do (scope/sleep 5) (recur)))))))
+      (catch :all e (report-failure! transport e))
+      (finally (when @reader (rio/close! @reader))))))
 
 (declare close!)
 
@@ -85,23 +82,23 @@
                            :on-failure (or (:on-failure options) (fn [_] nil))
                            :decoder decoder :shutdown-ms (or (:shutdown-ms options) 2000)
                            :failed (atom nil) :closing (atom false) :eof (atom false) :closed (atom nil)})]
-      (try
+      (err/try*
         (sh! "/usr/bin/mkfifo" in)
         ;; The reader opens stdout as soon as the FIFO rendezvous completes,
         ;; which can precede the shell's own `> out`; create both files first.
-        (io/spit stdout "")
-        (io/spit stderr "")
+        (fs/spit stdout "")
+        (fs/spit stderr "")
         (let [script (str (str/join " " (map quote-arg command))
                           " < " (quote-arg in) " > " (quote-arg stdout) " 2> " (quote-arg stderr)
                           " & echo $! > " (quote-arg pid-file) "; wait $!; echo $? > " (quote-arg exit-file))]
-          (swap! resources assoc :shell (core/future (os/sh "/bin/sh" "-c" script))))
+          (swap! resources assoc :shell (scope/future (proc/sh "/bin/sh" "-c" script))))
         ;; The FIFO rendezvous may fail after the shell has acquired a child.
         ;; Keep every acquired resource available to the failure cleanup.
-        (swap! resources assoc :stdin (io/open in :write))
+        (swap! resources assoc :stdin (rio/open in :write))
         (let [transport @resources]
-          (assoc transport :reader (core/future (reader-loop! transport))))
-        (catch Object error
-          (try (close! (assoc @resources :shutdown-ms 0)) (catch Object _ nil))
+          (assoc transport :reader (scope/future (reader-loop! transport))))
+        (catch :all error
+          (err/try* (close! (assoc @resources :shutdown-ms 0)) (catch :all _ nil))
           (throw error))))))
 
 (defn pid [transport] (some-> (read-file-trim (:pid-file transport)) parse-long))
@@ -113,18 +110,18 @@
   (when-let [error @(:failed transport)] (fail! :failed "Transport failed" {:cause (str error)}))
   (when @(:closing transport) (fail! :closed "Transport is closed"))
   (when-not (map? message) (fail! :invalid-message "Message must be a map"))
-  (let [line (str (json/write-json (json-safe message)) "\n")]
-    (io/write! (:stdin transport) line)
-    (io/flush (:stdin transport))
+  (let [line (str (rjson/write message) "\n")]
+    (rio/write! (:stdin transport) line)
+    (rio/flush (:stdin transport))
     nil))
 
 (defn- await-exit [transport ms]
   (let [deadline (+ (System/currentTimeMillis) ms)]
     (loop []
       (cond
-        (os/stat (:exit-file transport)) true
+        (fs/stat (:exit-file transport)) true
         (> (System/currentTimeMillis) deadline) false
-        :else (do (core/sleep 10) (recur))))))
+        :else (do (scope/sleep 10) (recur))))))
 
 (defn- numeric-pid? [value]
   (and (some? value) (boolean (re-matches #"[0-9]+" (str value)))))
@@ -136,8 +133,8 @@
    PIDs are validated numeric to avoid matching unrelated processes."
   [child-pid signal]
   (when (numeric-pid? child-pid)
-    (try (os/sh "/usr/bin/pkill" (str "-" signal) "-P" (str child-pid))
-         (catch Object _ nil)))
+    (err/try* (proc/sh "/usr/bin/pkill" (str "-" signal) "-P" (str child-pid))
+         (catch :all _ nil)))
   nil)
 
 (defn close!
@@ -149,7 +146,7 @@
   (or @(:closed transport)
       (do
         (reset! (:closing transport) true)
-        (try (io/close! (:stdin transport)) (catch Object _ nil))
+        (err/try* (rio/close! (:stdin transport)) (catch :all _ nil))
         (let [ms (:shutdown-ms transport)
               ;; A failed FIFO acquisition can race the shell's PID record.
               ;; Wait for that publication before signalling the owned child.
@@ -160,19 +157,19 @@
                               (when (and (:shell transport)
                                          (not (realized? (:shell transport)))
                                          (< (System/currentTimeMillis) deadline))
-                                (core/sleep 5)
+                                (scope/sleep 5)
                                 (recur)))))
               exited (or (await-exit transport ms)
                          (do (kill-tree! child-pid "TERM")
-                             (when child-pid (os/sh "/bin/kill" "-TERM" (str child-pid)))
+                             (when child-pid (proc/sh "/bin/kill" "-TERM" (str child-pid)))
                              (await-exit transport ms))
                          (do (kill-tree! child-pid "KILL")
-                             (when child-pid (os/sh "/bin/kill" "-KILL" (str child-pid)))
+                             (when child-pid (proc/sh "/bin/kill" "-KILL" (str child-pid)))
                              (await-exit transport ms)))
-              _ (when-let [shell (:shell transport)] (deref shell (+ ms 1000) nil))
-              _ (when-let [reader (:reader transport)] (deref reader (+ ms 1000) nil))
+              _ (when-let [shell (:shell transport)] (wait/deref shell (+ ms 1000) nil))
+              _ (when-let [reader (:reader transport)] (wait/deref reader (+ ms 1000) nil))
               exit-code (some-> (read-file-trim (:exit-file transport)) parse-long)
               result {:closed? true :reaped? (boolean exited) :exit_code exit-code}]
-          (os/sh "/bin/rm" "-rf" "--" (:dir transport))
+          (proc/sh "/bin/rm" "-rf" "--" (:dir transport))
           (reset! (:closed transport) result)
           result))))

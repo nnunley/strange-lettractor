@@ -1,14 +1,18 @@
 (ns attractor.hub
-  (:require [attractor.ids :as ids] [clojure.core :as core] [async :as async] [clojure.string :as str]
+  (:require [attractor.ids :as ids] [clojure.core :as core] [clojure.string :as str]
             [attractor.repair :as repair] [attractor.repair-worker :as repair-worker] [attractor.llm :as llm]
             [attractor.agent :as agent] [attractor.refiner :as refiner] [attractor.pipeline :as pipeline]
-            [attractor.context :as context] [attractor.workflow :as workflow] [os :as os]
+            [attractor.context :as context] [attractor.workflow :as workflow] [attractor.rt.env :as env]
             [attractor.conversations :as conversations]
             [attractor.interviewer :as interviewer]
-            [attractor.agents.registry :as registry]))
+            [attractor.agents.registry :as registry]
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 (defn- locked [lock f]
-  (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur)))
+  (loop [] (when-not (compare-and-set! lock false true) (scope/sleep 1) (recur)))
   (try (f) (finally (reset! lock false))))
 (defn- fail! [category] (throw (ex-info (name category) {:category category})))
 (defn- request-answer [request]
@@ -40,14 +44,14 @@
   (when-let [entry (get @(:sessions hub) id)]
     (locked (:conversation_lock hub)
       (fn []
-        (try
+        (err/try*
           (let [snapshot (conversations/snapshot (:agent entry))
                 snapshot (update snapshot :threads
                            (fn [threads]
                              (mapv #(if (= id (:thread_id %))
                                       (update % :pending into @(:pending entry)) %) threads)))]
             (conversations/save! (:conversations hub) snapshot))
-          (catch Object e
+          (catch :all e
             (reset! (:conversation_error hub) (error-data e))
             (throw e)))))))
 (defn- conversation-boundary? [event]
@@ -87,9 +91,9 @@
   ;; Callers that must register an entry before the work can complete pass
   ;; their own completion promise and register it first.
   (let [completion (or completion (promise)) publish (or publisher deliver)]
-    (try
-      (core/future (publish completion (try {:value (f)} (catch Object e {:error (error-data e)}))))
-      (catch Object e (publish completion {:error (error-data e)})))
+    (err/try*
+      (scope/future (publish completion (err/try* {:value (f)} (catch :all e {:error (error-data e)}))))
+      (catch :all e (publish completion {:error (error-data e)})))
     completion))
 (defn- cancel-entry! [hub entry]
   ;; Cancellation and final result publication share one linearization lock.
@@ -162,7 +166,7 @@
     (append-envelope! hub {:source :question :question_id id :run_id run-id
                            :event {:type :question :question question}})
     (let [result (loop []
-                   (let [value (deref answer 50 ::pending)]
+                   (let [value (wait/deref answer 50 ::pending)]
                      (cond
                        (not= ::pending value) value
                        (cancelled?) {:value :skipped :text "run cancelled"}
@@ -277,7 +281,7 @@
 (defn- completion-snapshot [identity completion]
   ;; Never block the worker that also admits answers and cancellation. Observe
   ;; the promise directly: an entry's :done flag can precede its delivery.
-  (let [result (deref completion 0 ::pending)]
+  (let [result (wait/deref completion 0 ::pending)]
     (if (= ::pending result)
       (assoc identity :state :running)
       (assoc identity :state :completed :result result))))
@@ -288,10 +292,10 @@
       (let [path (or (:path policy) (str "attractor_runs/harness/" id ".edn"))
             ;; Canonicalize the nearest existing ancestor, including symlinks,
             ;; without requiring the new ledger or parent directories to exist.
-            absolute (if (str/starts-with? path "/") path (str (os/cwd) "/" path))
+            absolute (if (str/starts-with? path "/") path (str (env/cwd) "/" path))
             resolved (loop [candidate absolute suffix ""]
-                       (if (os/stat candidate)
-                         (str (os/canonical-path candidate) suffix)
+                       (if (fs/stat candidate)
+                         (str (fs/canonical-path candidate) suffix)
                          (let [i (str/last-index-of candidate "/")]
                            (recur (if (= i 0) "/" (subs candidate 0 i))
                                   (str "/" (subs candidate (inc i)) suffix)))))
@@ -318,18 +322,18 @@
         turn {:session_id id :turn_id turn-id :completion done}
         session (:agent entry)]
     (swap! (:sessions hub) assoc-in [id :turn] turn)
-    (try
-      (core/future
+    (err/try*
+      (scope/future
       (binding [agent/*event-origin* {:hub_turn_id turn-id}]
         (loop [input text queued? false behavior nil]
-          (let [result (try {:value (if queued?
+          (let [result (err/try* {:value (if queued?
                                      (agent/process-queued-input! session input behavior)
                                      (agent/process-input! session input))}
-                           (catch Object e {:error (error-data e)}))
-                result (try
+                           (catch :all e {:error (error-data e)}))
+                result (err/try*
                          (when-not (:stopped @(:admission hub)) (persist-conversation! hub id))
                          result
-                         (catch Object e {:error (assoc (error-data e) :category :conversation-storage)}))
+                         (catch :all e {:error (assoc (error-data e) :category :conversation-storage)}))
                 next-input
                 (locked (:event_lock hub)
                   (fn []
@@ -350,7 +354,7 @@
                             (deliver done (if cancelled {:error {:category :cancelled :message "Turn cancelled"}} result))
                             nil)))))]
             (when next-input (recur (:text next-input) true (:behavior next-input)))))))
-      (catch Object e (deliver done {:error (error-data e)})))
+      (catch :all e (deliver done {:error (error-data e)})))
     turn))
 
 (defn- live-thread
@@ -461,8 +465,8 @@
             _ (append-envelope! hub (assoc base :event {:type :eval_start :code code}))
             _
             (launch! (fn []
-                       (try (eval-in-user-ns! hub code (:session_id request) (:run_id request))
-                            (catch Object e
+                       (err/try* (eval-in-user-ns! hub code (:session_id request) (:run_id request))
+                            (catch :all e
                               (throw (ex-info (str e) {:category :eval-error :cause (ex-data e)})))))
                      (fn [done result]
                        ;; The event lock is not reentrant: publish the result
@@ -531,7 +535,7 @@
     (let [entry (workflow-entry! hub (:run_id request)) root (:logs_root entry)]
       (when root
         (let [path (str root "/checkpoint.edn")]
-          (when (os/stat path) (context/load-checkpoint path)))))
+          (when (fs/stat path) (context/load-checkpoint path)))))
     :workflow/cancel
     (let [entry (workflow-entry! hub (:run_id request))]
       (reset! (:cancelled entry) true)
@@ -550,7 +554,7 @@
     (mapv (fn [[id e]] {:run_id id :source_path (:source_path e) :done (:done e) :cancelled @(:cancelled e)})
           @(:workflows hub))
     :agent/run
-    (let [agent (try (registry/resolve-agent (:agent request)) (catch Object _ (fail! :unknown-agent)))]
+    (let [agent (err/try* (registry/resolve-agent (:agent request)) (catch :all _ (fail! :unknown-agent)))]
       (when-not (string? (:prompt request)) (fail! :invalid-request))
       (let [job-id (fresh-id "agent") cancelled (atom false) completion (promise)
             base {:source :agent :agent agent :agent_id job-id}
@@ -680,8 +684,8 @@
   (locked (:admission_lock hub) #(swap! (:admission hub) assoc :stopped true))
   ;; Preserve the last runnable state before shutdown closes live sessions.
   (doseq [id (keys @(:sessions hub))]
-    (try (persist-conversation! hub id) (catch Object _ nil)))
-  (loop [] (when-let [packet (async/poll! (:mailbox hub))]
+    (err/try* (persist-conversation! hub id) (catch :all _ nil)))
+  (loop [] (when-let [packet (wait/poll! (:mailbox hub))]
              (reply! packet {:error {:category :stopped}}) (recur)))
   (repair/stop! @(:repair hub))
   (let [entries (vals @(:sessions hub))]
@@ -695,8 +699,8 @@
     (doseq [entry entries]
       (loop []
         (when-not (or (:abort_signaled @(:agent entry)) (realized? @(:cancellation entry)))
-          (core/sleep 1) (recur))))
-    (core/scope-close! scope 0)
+          (scope/sleep 1) (recur))))
+    (scope/close! scope 0)
     ;; The supervisor survives child-scope cancellation. A cancelled worker may
     ;; exit before publishing its aggregate, so reconcile only after every owned
     ;; worker has joined; stopped must never leave an accepted turn pending.
@@ -706,8 +710,8 @@
           (when-let [turn (:turn entry)]
             (when-not (realized? (:completion turn))
               (deliver (:completion turn) {:error {:category :cancelled :message "Turn cancelled"}}))))))
-    (try (conversations/close! (:conversations hub))
-         (catch Object e (reset! (:conversation_error hub) (error-data e))))
+    (err/try* (conversations/close! (:conversations hub))
+         (catch :all e (reset! (:conversation_error hub) (error-data e))))
     (let [error (or failure @(:conversation_error hub) (first (keep #(get (deref @(:cancellation %)) :error) entries)))
           result (if error {:error error} {:value {:stopped true}})]
       (locked (:admission_lock hub)
@@ -731,11 +735,11 @@
             (cond
               (:done state) (reply! packet (:stop_result state))
               (or (:stop_requested state) (:stopped state)) (swap! (:admission hub) update :stop_replies conj packet)
-              (async/offer! (:mailbox hub) packet)
+              (wait/offer! (:mailbox hub) packet)
               (swap! (:admission hub) assoc :stop_requested true :stop_replies [packet])
               :else (reply! packet {:error {:category :mailbox-full}}))
             (:stopped state) (reply! packet {:error {:category :stopped}})
-            (not (async/offer! (:mailbox hub) packet)) (reply! packet {:error {:category :mailbox-full}})))))
+            (not (wait/offer! (:mailbox hub) packet)) (reply! packet {:error {:category :mailbox-full}})))))
     (:reply packet)))
 
 (defn- init-user-ns! [hub]
@@ -767,17 +771,17 @@
                ;; uses its connector's default command.
                :agent_commands (or (:agent_commands opts) {})
                :allow_agent_scenario (boolean (:allow_agent_scenario opts))
-               :mailbox (async/chan mailbox-capacity) :admission_lock (atom false)
+               :mailbox (wait/chan mailbox-capacity) :admission_lock (atom false)
                :event_lock (atom false) :admission (atom {:stop_replies []})
                :eval (atom {:busy false :jobs {}}) :workflows (atom {}) :agents (atom {}) :questions (atom {})
                :user_ns (create-ns (user-ns-name))
                :sessions (atom {}) :log (atom {:events [] :cursor 0 :clients #{}})}
           hub (init-user-ns! hub)]
-      (try
-        (core/future
-          (try
-            (let [scope (core/scope-open) failure (atom nil)]
-              (try
+      (err/try*
+        (scope/future
+          (err/try*
+            (let [scope (scope/open) failure (atom nil)]
+              (err/try*
               (when-let [config (:repair_config opts)]
                 (reset! (:repair hub)
                   (repair/start! config
@@ -795,21 +799,21 @@
                                      (str "Repair triage advisory (do not replay side effects): "
                                           (:summary diagnosis) "\n" (:advice diagnosis)))
                                    (when (and (= "procedural" (:classification diagnosis)) (:harness @session))
-                                     (try (agent/request-refinement! session :repair-triage
+                                     (err/try* (agent/request-refinement! session :repair-triage
                                             {:instructions (str (:summary diagnosis) "\n" (:advice diagnosis))})
-                                          (catch Object _ nil))))))})))
+                                          (catch :all _ nil))))))})))
               (deliver ready {:value true})
                 (loop []
-                  (let [packet (async/<! (:mailbox hub))]
+                  (let [packet (wait/take!! (:mailbox hub))]
                     (when-not packet (fail! :supervisor-stopped))
                     (when-not (= :hub/stop (:op (:request packet)))
-                      (reply! packet (try {:value (operation! hub (:request packet))}
-                                          (catch Object e {:error (error-data e)})))
+                      (reply! packet (err/try* {:value (operation! hub (:request packet))}
+                                          (catch :all e {:error (error-data e)})))
                       (recur))))
-                (catch Object e (reset! failure (error-data e))
+                (catch :all e (reset! failure (error-data e))
                                 (deliver ready {:error (error-data e)}))
                 (finally (shutdown! hub scope @failure))))
-            (catch Object e (deliver ready {:error (error-data e)}))))
-        (catch Object e (deliver ready {:error (error-data e)})))
+            (catch :all e (deliver ready {:error (error-data e)}))))
+        (catch :all e (deliver ready {:error (error-data e)})))
       (when-let [error (:error @ready)] (throw (ex-info "Hub startup failed" error)))
       hub)))

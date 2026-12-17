@@ -8,7 +8,8 @@
             [attractor.context :as context]
             [attractor.pipeline :as pipeline]
             [attractor.server :as server]
-            [attractor.workflow :as workflow]))
+            [attractor.workflow :as workflow]
+            [attractor.rt.error :as err]))
 
 (deftest test-checkpoint-endpoint-reads-edn-and-returns-json
   (let [logs-root (str "/tmp/strange-lettractor-server-" (System/currentTimeMillis))
@@ -183,10 +184,10 @@
                          manifest-path
                          (workflow/publish! (:workflow prepared) (:logs-root options))
                          invoke (fn []
-                                  (try
+                                  (err/try*
                                     ((:on-published options) prepared manifest-path)
                                     :ok
-                                    (catch Object error error)))
+                                    (catch :all error error)))
                          first-callback (core/future (invoke))]
                      (is (= true (deref registration-entered 1000 :timeout)))
                      (let [first-record (first (vals @server/active-pipelines))

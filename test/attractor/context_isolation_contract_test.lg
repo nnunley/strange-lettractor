@@ -1,6 +1,7 @@
 (ns attractor.context-isolation-contract-test
   (:require [clojure.test :refer [deftest is testing]]
-            [attractor.context :as context]))
+            [attractor.context :as context]
+            [attractor.rt.error :as err]))
 
 (defn container? [value]
   (or (map? value)
@@ -35,9 +36,9 @@
                         (conj path :set-member)))))
 
 (defn thrown-data [operation ctx]
-  (try
+  (err/try*
     (do (operation ctx) nil)
-    (catch Object error
+    (catch :all error
       (ex-data error))))
 
 (deftest snapshots-and-clones-deep-copy-supported-edn-values

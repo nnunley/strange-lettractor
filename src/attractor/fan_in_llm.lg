@@ -1,9 +1,11 @@
 (ns attractor.fan-in-llm
   (:require [clojure.string :as str]
             [clojure.core :as core]
-            [math :as math]
+            [attractor.rt.math :as rmath]
             [attractor.llm :as llm]
-            [attractor.providers :as providers]))
+            [attractor.providers :as providers]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (def selection-schema
   {:type "object"
@@ -59,7 +61,7 @@
         (and (number? value)
              (not (and (float? value)
                        (or (NaN? value) (infinite? value))))
-             (= (double value) (math/floor (double value)))
+             (= (double value) (rmath/floor (double value)))
              (not (neg? (compare value Long/MIN_VALUE)))
              (not (pos? (compare value Long/MAX_VALUE))))
         index (when finite-integral? (long value))
@@ -71,19 +73,19 @@
 
 (defn- invoke-scoped [operation cancelled?]
   (let [stop (atom false)
-        scope (core/scope-open)
+        scope (scope/open)
         primary (atom nil)
         signal {:aborted? (fn [] (or @stop (cancelled?)))}]
-    (try
+    (err/try*
       (operation signal)
-      (catch Object error
+      (catch :all error
         (reset! primary error)
         (throw error))
       (finally
         (reset! stop true)
-        (try
-          (core/scope-close! scope 0)
-          (catch Object cleanup-error
+        (err/try*
+          (scope/close! scope 0)
+          (catch :all cleanup-error
             (when (nil? @primary)
               (throw cleanup-error))))))))
 
@@ -92,7 +94,7 @@
     (fn [{:keys [node prompt candidates cancelled?]}]
       (let [{:keys [model provider reasoning_effort]} (resolved-settings options node)
             predicate (or cancelled? (fn [] false))]
-        (try
+        (err/try*
           (let [result
                 (invoke-scoped
                   (fn [abort-signal]
@@ -116,7 +118,7 @@
                                :retryable false})))
             (normalize-selection (get (:output result) "candidate_index")
                                  candidates))
-          (catch Object error
+          (catch :all error
             (if (= :no-object-generated (:category (ex-data error)))
               (throw (configuration-error
                        "Fan-in LLM did not return a valid selection object"

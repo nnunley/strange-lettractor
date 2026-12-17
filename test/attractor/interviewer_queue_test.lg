@@ -1,7 +1,8 @@
 (ns attractor.interviewer-queue-test
   (:require [clojure.test :refer [deftest is]] [clojure.core :as core]
             [attractor.interviewer :as i] [attractor.pipeline :as pipeline]
-            [attractor.context :as c] [attractor.handlers :as h] [os :as os]))
+            [attractor.context :as c] [attractor.handlers :as h] [os :as os]
+            [attractor.rt.error :as err]))
 
 ;; SCN-INTERVIEWER-QUEUE: claim order, not parallel scheduling order.
 (deftest deterministic-overlap-claims-each-answer-once
@@ -19,7 +20,7 @@
                     core/compare-and-set! (fn [a old new]
                                             (when (and (false? old) (true? new)) (boundary))
                                             (cas-fn a old new))]
-        (let [ask-one (fn [] (try (i/ask queue {}) (catch Object e {:error (str e)})))
+        (let [ask-one (fn [] (err/try* (i/ask queue {}) (catch :all e {:error (str e)})))
               a (core/future (ask-one)) b (core/future (ask-one))]
           (try
             (is (= true (deref ready 3000 :timeout)))

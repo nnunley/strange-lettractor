@@ -6,7 +6,8 @@
             [attractor.interviewer :as interview]
             [attractor.parser :as parser]
             [attractor.pipeline :as pipeline]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 ;; Evidence for human gates and the interviewer contract, including ready console input, not actual timers.
 (def first-option {:key "A" :label "Approve" :metadata {:scope "review"}})
@@ -100,12 +101,12 @@
         recording (interview/make-recording-interviewer callback)
         wrapped (:interviewer recording)]
     (is (identical? failure
-                   (try (interview/ask callback (second questions))
-                        (catch Object e e))))
+                   (err/try* (interview/ask callback (second questions))
+                        (catch :all e e))))
     (reset! received [])
     (is (identical? failure
-                   (try (interview/ask-multiple wrapped questions)
-                        (catch Object e e))))
+                   (err/try* (interview/ask-multiple wrapped questions)
+                        (catch :all e e))))
     (is (= questions @received))
     (is (= [{:question complete-question :answer default-answer}]
            @(:recordings recording)))))

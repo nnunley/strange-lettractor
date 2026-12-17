@@ -1,5 +1,5 @@
 (ns attractor.tool-choice-capability-contract-test
-  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm]))
+  (:require [clojure.test :refer [deftest is]] [attractor.llm :as llm] [attractor.rt.error :as err]))
 
 (deftest named-choice-requires-a-nonempty-string-name-before-dispatch
   (let [reject (fn [_] (throw (ex-info "Adapter must not run" {:category :unexpected-dispatch})))
@@ -7,9 +7,9 @@
         client (llm/make-client {:providers {"fixture" adapter} :default_provider "fixture"})]
     (doseq [invoke [llm/client-complete llm/client-stream]
             tool-name [nil "" "  " 42]]
-      (let [error (try (invoke client {:model "model" :messages []
+      (let [error (err/try* (invoke client {:model "model" :messages []
                                       :tool_choice {:mode "named" :tool_name tool-name}})
-                       {} (catch Object e (ex-data e)))]
+                       {} (catch :all e (ex-data e)))]
         (is (= :invalid-request (:category error)))
         (is (false? (:retryable error)))))))
 
@@ -26,9 +26,9 @@
         client (llm/make-client {:providers {"fixture" adapter} :default_provider "fixture"})]
     (doseq [invoke [llm/client-complete llm/client-stream]]
       (is (= :unsupported-tool-choice
-             (try (invoke client {:model "model" :messages [] :tool_choice {:mode "required"}})
+             (err/try* (invoke client {:model "model" :messages [] :tool_choice {:mode "required"}})
                   :unexpected-success
-                  (catch Object error (:category (ex-data error)))))))))
+                  (catch :all error (:category (ex-data error)))))))))
 
 (deftest supported-tool-choice-reaches-the-adapter
   (let [adapter (llm/make-adapter "fixture"

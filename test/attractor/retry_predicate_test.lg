@@ -1,6 +1,7 @@
 (ns attractor.retry-predicate-test
   (:require [clojure.test :refer [deftest is]]
-            [attractor.llm :as llm]))
+            [attractor.llm :as llm]
+            [attractor.rt.error :as err]))
 
 (deftest custom-predicate-overrides-default-classification
   (doseq [[default-retryable decision expected-calls expected-result]
@@ -8,13 +9,13 @@
     (let [calls (atom 0) seen (atom []) delays (atom [])
           failure (ex-info "request failed" {:category :request-timeout
                                              :retryable default-retryable})
-          result (try
+          result (err/try*
                    (llm/retry
                      (fn [] (if (= 1 (swap! calls inc)) (throw failure) :ok))
                      {:max_retries 1 :jitter false :base_delay 0.25
                       :should_retry (fn [error] (swap! seen conj error) decision)
                       :sleep_fn (fn [delay] (swap! delays conj delay))})
-                   (catch Object error (is (identical? failure error)) :failed))]
+                   (catch :all error (is (identical? failure error)) :failed))]
       (is (= expected-result result))
       (is (= expected-calls @calls))
       (is (= 1 (count @seen)))
@@ -27,13 +28,13 @@
     (let [calls (atom 0) delays (atom [])
           failure (ex-info "timeout" (cond-> {:retryable false}
                                       retry-after (assoc :retry_after retry-after)))
-          error (try
+          error (err/try*
                   (llm/retry
                     (fn [] (swap! calls inc) (throw failure))
                     {:max_retries 2 :max_delay 60.0 :jitter false :base_delay 0.25
                      :should_retry (constantly true)
                      :sleep_fn (fn [delay] (swap! delays conj delay))})
-                  (catch Object error error))]
+                  (catch :all error error))]
       (is (identical? failure error))
       (is (= expected-calls @calls))
       (is (= expected-delays @delays)))))
@@ -48,14 +49,14 @@
                       {:provider "mock" :message {:role :assistant :content "recovered"}
                        :tool_calls [] :usage {} :finish_reason :stop}))
                   (fn [_] []))
-        result (try
+        result (err/try*
                  (llm/generate "model" "hello"
                    {:client (llm/make-client {:providers {"mock" adapter} :default_provider "mock"})
                     :retry_policy {:max_retries 1 :sleep_fn (fn [_] nil)
                                    :should_retry (fn [error]
                                                    (swap! seen conj (:category (ex-data error)))
                                                    (= :request-timeout (:category (ex-data error))))}})
-                 (catch Object error {:error (ex-data error)}))]
+                 (catch :all error {:error (ex-data error)}))]
     (is (= "recovered" (:text result)))
     (is (= 2 @calls))
     (is (= [:request-timeout] @seen))))

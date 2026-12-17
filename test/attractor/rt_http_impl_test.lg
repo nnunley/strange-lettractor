@@ -1,0 +1,94 @@
+(ns attractor.rt-http-impl-test
+  "Pins the let-go http/request error strings that attractor.rt.impl.lg.http
+   maps to categories, by provoking each case against the loopback fixture,
+   and the mapping itself."
+  (:require [clojure.test :refer [deftest is testing]]
+            [clojure.core :as core]
+            [http :as http]
+            [io :as io]
+            [attractor.http-fixture :as fixture]
+            [attractor.rt.impl.lg.http :as impl]))
+
+(defn- native-failure [f]
+  (try (f) nil (catch Object e e)))
+
+(deftest native-error-strings
+  (fixture/run-fixture
+    (fn [fx]
+      (testing "request timeout"
+        (is (= "http request timeout after 300ms"
+               (ex-message (native-failure #(http/request {:url (str fx "/held/v1") :timeout {:request 0.3}}))))))
+      (testing "request timeout before a stream's headers"
+        (is (= "http request timeout after 300ms"
+               (ex-message (native-failure #(http/request {:url (str fx "/held/v1") :as :stream
+                                                           :timeout {:request 0.3}}))))))
+      (testing "stream read timeout, thrown by the body read"
+        (let [r (http/request {:url (str fx "/held-body/v1") :as :stream :timeout {:request 5 :stream_read 0.3}})]
+          (is (= "http stream_read timeout after 300ms"
+                 (ex-message (native-failure #(doall (io/line-seq (:body r)))))))
+          (io/close (:body r))))
+      (testing "cancellation: the caller's scope is closed mid-request"
+        (let [s (core/scope-open) out (promise) started (promise)]
+          (core/future (deliver started true)
+                       (deliver out (native-failure #(http/request {:url (str fx "/held/v1")}))))
+          (deref started 3000 nil)
+          (core/sleep 200)
+          (core/scope-close! s 0)
+          (let [e (deref out 3000 nil)]
+            (is (re-matches #"Get \"http://127\.0\.0\.1:\d+/.*/held/v1\": context canceled" (str (ex-message e))))
+            (is (not (instance? Cancelled e)) "a native abort is an ordinary error, not Cancelled"))))
+      (testing "cancellation: a stream body read after the caller's scope is closed"
+        (let [s (core/scope-open) out (promise) opened (promise)]
+          (core/future
+            (let [r (http/request {:url (str fx "/held-body/v1") :as :stream})]
+              (deliver opened true)
+              (deliver out (native-failure #(doall (io/line-seq (:body r)))))))
+          (is (true? (deref opened 3000 nil)) "the stream's headers arrived")
+          (core/sleep 200)
+          (core/scope-close! s 0)
+          (let [e (deref out 3000 nil)]
+            (is (= "context canceled" (ex-message e)))
+            (is (= :http-cancelled (impl/category (ex-message e))))))))))
+
+(deftest native-connect-error-strings
+  (testing "connect timeout"
+    (is (= "http connect timeout after 300ms"
+           (ex-message (native-failure #(http/request {:url "http://10.255.255.1:9/" :timeout {:connect 0.3 :request 5}}))))))
+  (testing "connection refused has no category"
+    (let [e (native-failure #(http/request {:url "http://127.0.0.1:1/"}))]
+      (is (= "Get \"http://127.0.0.1:1/\": dial tcp 127.0.0.1:1: connect: connection refused" (ex-message e)))
+      (is (nil? (impl/category (ex-message e)))))))
+
+(deftest category-mapping
+  (is (= :http-request-timeout (impl/category "http request timeout after 300ms")))
+  (is (= :http-connect-timeout (impl/category "http connect timeout after 300ms")))
+  (is (= :http-stream-read-timeout (impl/category "http stream_read timeout after 300ms")))
+  (is (= :http-cancelled (impl/category "Get \"http://127.0.0.1:9/x\": context canceled")))
+  (is (= :http-cancelled (impl/category "context canceled")))
+  (is (nil? (impl/category "scope cancelled")) "let-go's Cancelled is not an HTTP category")
+  (is (nil? (impl/category "dial tcp: lookup x.invalid: no such host")))
+  (is (nil? (impl/category nil))))
+
+(deftest typed-error-shape
+  (let [native (native-failure #(http/request {:url "http://10.255.255.1:9/" :timeout {:connect 0.3 :request 5}}))
+        typed (impl/typed-error native)]
+    (is (= (ex-message native) (ex-message typed)))
+    (is (identical? native (ex-cause typed)))
+    (is (= :http-connect-timeout (:category (ex-data typed))))
+    (is (= (ex-data native) (dissoc (ex-data typed) :category)) "the native data is kept"))
+  (testing "unchanged: no category, already typed, or Cancelled"
+    (let [plain (Exception. "connection refused")
+          typed (ex-info "context canceled" {:category :escaped-harness})
+          s (core/scope-open) out (promise)]
+      (core/future (deliver out (try (core/sleep 5000) nil (catch Object e e))))
+      (core/sleep 50)
+      (core/scope-close! s 0)
+      (let [cancelled (deref out 3000 nil)]
+        (is (instance? Cancelled cancelled))
+        (doseq [e [plain typed cancelled]]
+          (is (identical? e (impl/typed-error e))))))))
+
+(deftest request-rethrows-unmatched-errors-unchanged
+  (let [e (native-failure #(impl/request {:url "http://127.0.0.1:1/"}))]
+    (is (nil? (:category (ex-data e))))
+    (is (= "Get \"http://127.0.0.1:1/\": dial tcp 127.0.0.1:1: connect: connection refused" (ex-message e)))))

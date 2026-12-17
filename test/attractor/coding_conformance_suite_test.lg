@@ -4,15 +4,16 @@
             [attractor.dotenv :as dotenv] [attractor.providers :as providers]
             [live.parity-matrix-journeys :as parity]
             [live.coding-smoke-journey :as smoke]
-            [clojure.edn :as edn] [io :as io] [os :as os]))
+            [clojure.edn :as edn] [io :as io] [os :as os]
+            [attractor.rt.error :as err]))
 
 (deftest explicit-native-selection
   (is (= ["openai" "anthropic" "gemini"] (suite/select-providers nil)))
   (is (= ["gemini"] (suite/select-providers "gemini")))
   (doseq [selection ["" "gemini,gemini" "openrouter" "gemini,"]]
     (is (= :invalid-selection
-           (try (suite/select-providers selection) nil
-                (catch Object e (:category (ex-data e))))))))
+           (err/try* (suite/select-providers selection) nil
+                (catch :all e (:category (ex-data e))))))))
 
 (deftest incomplete-evidence-cannot-pass
   (is (= :incomplete (suite/aggregate [])))
@@ -27,8 +28,8 @@
 (deftest check-selection-is-explicit
   (is (= [:parity :smoke] (suite/select-checks nil)))
   (is (= [:smoke] (suite/select-checks "smoke")))
-  (is (= :invalid-selection (try (suite/select-checks "other") nil
-                               (catch Object e (:category (ex-data e)))))))
+  (is (= :invalid-selection (err/try* (suite/select-checks "other") nil
+                               (catch :all e (:category (ex-data e)))))))
 
 (deftest suite-runs-every-row-and-smoke-and-retains-blocked-provider
   (let [calls (atom []) reports (atom [])]
@@ -84,7 +85,7 @@
                     io/mkdir (fn [& _] (swap! calls conj :mkdir))
                     io/spit (fn [& _] (swap! calls conj :write))]
         (is (= :invalid-journey-selection
-               (try (suite/run-suite!) nil (catch Object e (:category (ex-data e))))))
+               (err/try* (suite/run-suite!) nil (catch :all e (:category (ex-data e))))))
         (is (empty? @calls))))))
 
 (deftest non-native-selection-blocks-before-any-journey
@@ -115,8 +116,8 @@
   (is (= ["or-responses"] (suite/select-providers "or-responses" #{"or-responses"})))
   (is (= suite/native-providers (suite/select-providers nil #{"or-responses"})))
   (is (= :invalid-selection
-         (try (suite/select-providers "unknown" #{"or-responses"}) nil
-              (catch Object error (:category (ex-data error)))))))
+         (err/try* (suite/select-providers "unknown" #{"or-responses"}) nil
+              (catch :all error (:category (ex-data error)))))))
 
 (deftest configured-native-protocol-alias-requires-model-and-records-gateway-origin
   (doseq [model [nil "openai/gpt-5.2"]]

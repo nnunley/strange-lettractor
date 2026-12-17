@@ -1,9 +1,11 @@
 (ns attractor.context-discovery
   (:require [clojure.core :as core]
             [clojure.string :as str]
-            [http :as http]
-            [io :as io]
-            [json :as json]))
+            [attractor.rt.http :as rhttp]
+            [attractor.rt.json :as rjson]
+            [attractor.rt.io :as rio]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn valid-window? [n]
   (and (integer? n) (pos? n) (<= n Long/MAX_VALUE)))
@@ -35,14 +37,14 @@
         deadline (+ (System/currentTimeMillis) timeout-ms)]
     (if (aborted?)
       {:status :unavailable :reason :abort}
-      (let [scope (core/scope-open)
+      (let [scope (scope/open)
             result (promise)
             outcome
-            (try
-              (core/future
-                (try
+            (err/try*
+              (scope/future
+                (err/try*
                   (deliver result {:ok (f)})
-                  (catch Object _ (deliver result {:error true}))))
+                  (catch :all _ (deliver result {:error true}))))
               (loop []
                 (cond
                   (aborted?) {:status :unavailable :reason :abort}
@@ -50,11 +52,11 @@
                   (realized? result)
                   (let [value @result]
                     (if (:error value) {:status :unavailable :reason :error} (:ok value)))
-                  :else (do (core/sleep 1) (recur))))
-              (catch Object _ {:status :unavailable :reason :error})
-              (finally (core/scope-close! scope 1000)))]
+                  :else (do (scope/sleep 1) (recur))))
+              (catch :all _ {:status :unavailable :reason :error})
+              (finally (scope/close! scope 1000)))]
         ;; An uncooperative callback must not be mistaken for joined cleanup.
-        (when (pos? (core/scope-live scope))
+        (when (pos? (scope/live scope))
           (throw (ex-info "context-discovery worker did not join within the cleanup budget"
                           {:category :context-discovery-unjoined})))
         outcome))))
@@ -90,13 +92,13 @@
   (-> prefix (strip-suffix "/v1") strip-trailing-slash))
 
 (defn- get-json [url headers]
-  (try
-    (let [resp (http/request {:method :get :url url :headers headers})]
+  (err/try*
+    (let [resp (rhttp/request {:method :get :url url :headers headers})]
       (if (= 200 (:status resp))
-        (try {:body (json/read-json (str (:body resp)))}
-             (catch Object _ {:reason :invalid-json}))
+        (err/try* {:body (rjson/read (str (:body resp)))}
+             (catch :all _ {:reason :invalid-json}))
         {:reason :http-error}))
-    (catch Object _ {:reason :http-error})))
+    (catch :all _ {:reason :http-error})))
 
 (defn- perform-discovery [base model headers]
   (let [prefix (models-prefix base)
@@ -110,7 +112,7 @@
           (not= "llamacpp" (get entry "owned_by")) {:status :unsupported :reason :unsupported}
           :else
           (let [props-result (get-json (str (props-prefix prefix) "/props?autoload=false&model="
-                                             (io/encode :url model)) headers)]
+                                             (rio/url-encode model)) headers)]
             (if (:reason props-result)
               {:status :unavailable :reason (:reason props-result)}
               (let [props (:body props-result)
@@ -142,7 +144,7 @@
       (unsafe-url? base)
       {:status :unavailable :reason :configuration}
 
-      (not (true? (:scope-cancellation (meta #'http/request))))
+      (not (true? (:scope-cancellation (meta #'rhttp/request))))
       {:status :unavailable :reason :runtime-prerequisite}
 
       :else

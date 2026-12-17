@@ -1,0 +1,47 @@
+(ns attractor.rt.impl.lg.http
+  "let-go implementation behind attractor.rt.http: let-go's native
+   http/request, which already aborts when the caller's scope is cancelled.
+   The native is called through its var, never captured, so tests that
+   redefine http/request still intercept it. This file is the one place that
+   maps let-go's error text to an HTTP error category."
+  (:require [http :as http]
+            [clojure.string :as str]))
+
+(def id :lg)
+
+(def scope-cancellation
+  "True when the native request aborts on scope cancellation."
+  (true? (:scope-cancellation (meta #'http/request))))
+
+(def ^:private categories
+  "Substrings of the lower-cased native error message, checked in order.
+   let-go names its timeouts \"http <scope> timeout after <d>\"; Go reports a
+   cancelled request context as \"... context canceled\"."
+  [["http request timeout" :http-request-timeout]
+   ["http connect timeout" :http-connect-timeout]
+   ["http stream_read timeout" :http-stream-read-timeout]
+   ["canceled" :http-cancelled]])
+
+(defn category
+  "The HTTP error category a native error message names, or nil."
+  [message]
+  (let [lower (str/lower-case (str message))]
+    (some (fn [[text c]] (when (str/includes? lower text) c)) categories)))
+
+(defn typed-error
+  "e as ex-info with :category when its message names one, keeping the
+   message, the native data and e as the cause. Anything else (an error that
+   already has a :category, let-go's Cancelled, an unmatched error) is
+   returned unchanged."
+  [e]
+  (let [data (ex-data e)
+        c (when-not (or (instance? Cancelled e) (some? (:category data)))
+            (category (ex-message e)))]
+    (if c
+      (ex-info (ex-message e) (assoc (or data {}) :category c) e)
+      e)))
+
+(defn request [opts]
+  (try
+    (http/request opts)
+    (catch Object e (throw (typed-error e)))))

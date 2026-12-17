@@ -8,7 +8,8 @@
             [os :as os]
             [attractor.llm :as llm]
             [attractor.execution :as execution]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [attractor.rt.error :as err]))
 
 ;; SCN-ULLM-HTTP-ERRORS: Mechanical evidence for HTTP error handling.
 ;; Tests verify error classification, retry behavior, and attempt counts
@@ -30,8 +31,8 @@
         worker (future ((:exec_command env) command 30000 nil {"PATH" "/usr/bin:/bin:/usr/sbin:/sbin"}))]
     (try
       (loop [remaining 100]
-        (let [response (try (http/request {:url (str base "/ready") :timeout_ms 100})
-                            (catch Object _ nil))]
+        (let [response (err/try* (http/request {:url (str base "/ready") :timeout_ms 100})
+                            (catch :all _ nil))]
           (cond
             (and response (= 200 (:status response)))
             (when-not (= token (:body response)) (throw (ex-info "Fixture port collision" {})))
@@ -85,13 +86,13 @@
 
 ;; Extract attempt count from server
 (defn get-scenario-attempts [base scenario]
-  (try
+  (err/try*
     (let [response (http/request {:url (str base "/counts")})]
       (if (= 200 (:status response))
         (let [counts (read-string (:body response))]
           (or (get counts scenario) 0))
         0))
-    (catch Object _ 0)))
+    (catch :all _ 0)))
 
 ;; Client maker for a scenario
 (defn scenario-client [base scenario provider]
@@ -111,7 +112,7 @@
         error (atom nil)
         success (atom false)
         retry-after-observed (atom nil)]
-    (try
+    (err/try*
       (let [client (scenario-client base scenario provider)
             result
             (llm/stream
@@ -124,7 +125,7 @@
                 :on_retry (fn [err attempt delay]
                             (reset! retry-after-observed (:retry_after (ex-data err)))
                             (swap! retry-count inc))}})]
-        (try
+        (err/try*
           ;; Streams surface terminal failures as one :error event value rather
           ;; than by throwing; treat that event as the normalized error.
           (let [events (doall (:events result))
@@ -132,9 +133,9 @@
             (if failure
               (reset! error (ex-data (:error failure)))
               (reset! success true)))
-          (catch Object e
+          (catch :all e
             (reset! error (ex-data e)))))
-      (catch Object e
+      (catch :all e
         (reset! error (ex-data e))))
 
     ;; Collect result
@@ -243,7 +244,7 @@
                         :providers {"openai" (llm/make-provider-adapter
                                                "openai" {:api_key "k" :base_url (str base "/" scenario)
                                                          :adapter_timeout timeouts})}}))
-            failure (fn [f] (try (f) nil (catch Object e (ex-data e))))]
+            failure (fn [f] (err/try* (f) nil (catch :all e (ex-data e))))]
         (testing "request scope: headers held past the deadline; not retried"
           (let [attempts (atom 0)
                 c (client "held-headers" {:request 0.2})
@@ -287,8 +288,8 @@
                  :providers {"openai" (llm/make-provider-adapter
                                         "openai" {:api_key "k" :base_url (str base "/held-body")
                                                   :adapter_timeout {:request 0.3 :stream_read 5}})}})
-            error (try (doall (:events (llm/stream "openai/m" "hi" {:client c :max_retries 0}))) nil
-                       (catch Object e (ex-data e)))]
+            error (err/try* (doall (:events (llm/stream "openai/m" "hi" {:client c :max_retries 0}))) nil
+                       (catch :all e (ex-data e)))]
         (is (= :request-timeout (:category error)) (pr-str error))
         (is (= :request (:scope error)))
         (is (false? (:retryable error)))))))

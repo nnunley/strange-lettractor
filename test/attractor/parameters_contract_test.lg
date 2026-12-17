@@ -5,7 +5,8 @@
             [os :as os]
             [attractor.pipeline :as pipeline]
             [attractor.context :as context]
-            [attractor.cli :as cli]))
+            [attractor.cli :as cli]
+            [attractor.rt.error :as err]))
 
 (def ^:private source
   "digraph P {
@@ -207,17 +208,17 @@
 
 (deftest resume-refuses-parameters
   (let [path "/tmp/attractor-param-cp.edn"
-        thrown (try (pipeline/resume path {:parameters {:flags {"direction" "min"}}})
+        thrown (err/try* (pipeline/resume path {:parameters {:flags {"direction" "min"}}})
                     nil
-                    (catch Object e (ex-data e)))]
+                    (catch :all e (ex-data e)))]
     (is (= :workflow_configuration_error (:category thrown)))
     (is (= :--param (:option thrown)))))
 
 (deftest resume-refuses-trust
   (let [path "/tmp/attractor-param-cp.edn"
-        thrown (try (pipeline/resume path {:trust :delegated})
+        thrown (err/try* (pipeline/resume path {:trust :delegated})
                     nil
-                    (catch Object e (ex-data e)))]
+                    (catch :all e (ex-data e)))]
     (is (= :workflow_configuration_error (:category thrown)))
     (is (= :--trust (:option thrown)))))
 

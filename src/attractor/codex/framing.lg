@@ -1,6 +1,7 @@
 (ns attractor.codex.framing
-  (:require [io :as io]
-            [json :as json]))
+  (:require [attractor.rt.io :as rio]
+            [attractor.rt.json :as rjson]
+            [attractor.rt.error :as err]))
 
 (defn- protocol-error [kind message]
   (ex-info message {:category :codex-protocol-error :kind kind}))
@@ -42,11 +43,11 @@
 (defn- parse-frame [data]
   (when-not (valid-utf8? data)
     (throw (protocol-error :invalid-utf8 "Frame contains invalid UTF-8")))
-  (let [buffer (io/buffer)
-        _ (.Write buffer (byte-array data))
-        raw (io/buffer-str buffer)
-        message (try (json/read-json raw)
-                     (catch Object e
+  (let [buffer (rio/byte-buffer)
+        _ (rio/buffer-write! buffer (byte-array data))
+        raw (rio/buffer-string buffer)
+        message (err/try* (rjson/read raw)
+                     (catch :all e
                        (throw (protocol-error :invalid-json "Frame is not valid JSON"))))]
     (when-not (map? message)
       (throw (protocol-error :non-object "JSONL frame must be an object")))
@@ -64,7 +65,7 @@
    never retry that chunk. Pending storage never exceeds the configured limit."
   [decoder chunk]
   (ensure-healthy! decoder)
-  (try
+  (err/try*
     (loop [remaining (seq chunk) pending (:pending @decoder) frames []]
       (if (nil? remaining)
         (do (swap! decoder assoc :pending pending) frames)
@@ -77,7 +78,7 @@
               (when (>= (count pending) (:limit @decoder))
                 (throw (protocol-error :frame-too-large "Frame exceeds byte limit")))
               (recur (next remaining) (conj pending b) frames))))))
-    (catch Object e
+    (catch :all e
       (swap! decoder assoc :failed? true :pending [])
       (throw e))))
 

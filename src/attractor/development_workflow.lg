@@ -1,5 +1,5 @@
 (ns attractor.development-workflow
-  (:require [clojure.string :as str] [json :as json]
+  (:require [clojure.string :as str] [attractor.rt.json :as rjson]
             [attractor.development-plan :as plan]
             [attractor.pipeline :as pipeline]
             [attractor.validation :as validation]))
@@ -9,7 +9,7 @@
                   {:category :development-plan :reason reason})))
 
 (defn- attrs [entries]
-  (str "[" (str/join ", " (map (fn [[k v]] (str (name k) "=" (json/write-json v))) entries)) "]"))
+  (str "[" (str/join ", " (map (fn [[k v]] (str (name k) "=" (rjson/write v))) entries)) "]"))
 (defn- node [id entries] (str "  " id " " (attrs entries) ";\n"))
 (defn- edge
   ([from to] (str "  " from " -> " to ";\n"))
@@ -54,7 +54,7 @@
          "  graph " (attrs [[:goal "Complete the captured task with test and review evidence"]
                             [:default_max_retry 0] [:default_fidelity "truncate"]
                             [:development.task_id (:id tree)] [:development.kind (name (:kind tree))]
-                            [:development.task (json/write-json (:task tree))]
+                            [:development.task (rjson/write (:task tree))]
                             [:development.input_budget (:input_budget tree)]
                             [:development.counter_kind (name (:counter_kind tree))]
                             [:development.max_repairs repairs]]) ";\n"

@@ -2,7 +2,8 @@
   (:require [attractor.embedded-review :as review]
             [attractor.context :as context]
             [attractor.ids :as ids]
-            [clojure.string :as str] [io :as io] [os :as os]))
+            [clojure.string :as str] [attractor.rt.fs :as fs]
+            [attractor.rt.error :as err]))
 
 (defn- report-text [outcome]
   (let [updates (:context_updates outcome)]
@@ -49,7 +50,7 @@
           (fn [node ctx graph logs-root]
             (let [outcome (pair node ctx graph logs-root)]
               (if (= :cancelled (:status outcome)) outcome
-                (try
+                (err/try*
                   (let [prior (context/ctx-get ctx "task.review.refusals" 0)
                         _ (when-not (and (integer? prior) (>= prior 0))
                             (throw (ex-info "Invalid review counter" {})))
@@ -61,14 +62,14 @@
                         temp (str state-dir "/critique-" (ids/uuid-text) ".tmp")]
                     ;; The engine status/checkpoint carries structured evidence;
                     ;; the maker gets a readable report without parsing it as a gate.
-                    (io/spit temp (report-text outcome))
-                    (os/rename temp (str state-dir "/critique.md"))
+                    (fs/spit temp (report-text outcome))
+                    (fs/rename temp (str state-dir "/critique.md"))
                     (if (and (:cancelled? node) ((:cancelled? node)))
                       {:status :cancelled :context_updates {"review.approved" false}
                        :failure_reason "Review cancelled"}
                       (update outcome :context_updates merge
                               {"task.review.route" route "task.review.refusals" count})))
-                  (catch Object _
+                  (catch :all _
                     {:status :fail :retryable false :category :review_artifact_failed
                      :failure_reason "Could not publish review evidence or update its counter"
                      :context_updates {"review.approved" false "task.review.route" "invalid"}})))))]

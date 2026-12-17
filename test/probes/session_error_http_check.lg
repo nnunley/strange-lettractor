@@ -2,9 +2,10 @@
   (:require [harness.ports :as ports] [attractor.agent :as agent] [attractor.llm :as llm]
             [attractor.profiles :as profiles] [attractor.execution :as execution]
             [attractor.http-fixture :refer [quote-shell]]
-            [harness.runtime :as runtime] [http :as http] [os :as os]))
+            [harness.runtime :as runtime] [http :as http] [os :as os]
+            [attractor.rt.error :as err]))
 
-(defn caught [f] (try (f) nil (catch Object e (ex-data e))))
+(defn caught [f] (err/try* (f) nil (catch :all e (ex-data e))))
 (defn types [session] (mapv :type (agent/session-events session)))
 (defn counts [base token]
   (read-string (:body (http/request {:url (str base "/" token "/counts")}))))
@@ -58,7 +59,7 @@
 
 (defn await-ready [base token worker]
   (loop [remaining 100]
-    (let [reply (try (http/request {:url (str base "/ready")}) (catch Object _ nil))]
+    (let [reply (err/try* (http/request {:url (str base "/ready")}) (catch :all _ nil))]
       (cond
         reply (when-not (and (= 200 (:status reply)) (= token (:body reply)))
                 (throw (ex-info "Port collision: ready token mismatch" {})))

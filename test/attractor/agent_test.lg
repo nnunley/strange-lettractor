@@ -7,7 +7,8 @@
             [attractor.agent :as agent]
             [attractor.execution :as execution]
             [attractor.llm :as llm]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 (deftest test-character-truncation-preserves-head-and-tail
   (let [output "abcdefghijklmnopqrstuvwxyz"
@@ -208,15 +209,15 @@
     (is (= [nil "high"] (mapv :reasoning_effort @requests)))
     (is (= "high" (get-in @session [:config :reasoning_effort])))
     (is (= :invalid-reasoning-effort
-           (try
+           (err/try*
              (do (agent/set-reasoning-effort! session "enormous") nil)
-             (catch Object error (:category (ex-data error))))))))
+             (catch :all error (:category (ex-data error))))))))
 
 (deftest test-session-rejects-invalid-initial-reasoning-effort
   (is (= :invalid-reasoning-effort
-         (try
+         (err/try*
            (do (agent/make-session {:reasoning_effort "enormous"}) nil)
-           (catch Object error (:category (ex-data error)))))))
+           (catch :all error (:category (ex-data error)))))))
 
 (deftest test-session-detects-repeating-tool-call-loops
   (let [events (atom [])
@@ -383,11 +384,11 @@
                                     :tool_calls []}}])))} )
         task
         (core/future
-          (try
+          (err/try*
             {:value (backend {:id "cancelled"
                               :cancelled? (fn [] @cancelled)}
                              "work" nil)}
-            (catch Object error
+            (catch :all error
               {:category (:category (ex-data error))}))) ]
     (is (= :started (deref started 1000 :timeout)))
     (reset! cancelled true)
@@ -436,9 +437,9 @@
               :cancelled? (fn [] @cancelled)}
         task
         (core/future
-          (try
+          (err/try*
             {:value (backend node "work" nil)}
-            (catch Object error
+            (catch :all error
               {:category (:category (ex-data error))}))) ]
     (is (= :started (deref started 1000 :timeout)))
     (let [old-entry (get @threads "shared")
@@ -519,9 +520,9 @@
       (let [history-before (:history @session)
             events-before (agent/session-events session)
             category
-            (try
+            (err/try*
               (do (agent/process-input! session "too late") nil)
-              (catch Object error (:category (ex-data error))))]
+              (catch :all error (:category (ex-data error))))]
         (is (= :session-closed category))
         (is (= history-before (:history @session)))
         (is (= events-before (agent/session-events session)))
@@ -545,9 +546,9 @@
           session (agent/make-session {:model "mock/test"
                                        :stream_fn stream-fn})
           thrown?
-          (try
+          (err/try*
             (do (agent/process-input! session "work") false)
-            (catch Object _ true))]
+            (catch :all _ true))]
       (is (true? thrown?))
       (is (= 1 @closes))
       (is (= :closed (:state @session)))
@@ -740,9 +741,9 @@
         first-input (core/future (agent/process-input! session "first"))]
     (is (= :started (deref started 1000 :timeout)))
     (is (= :session-busy
-           (try
+           (err/try*
              (do (agent/process-input! session "second") nil)
-             (catch Object error (:category (ex-data error))))))
+             (catch :all error (:category (ex-data error))))))
     (is (= ["first"]
            (mapv :content
                  (filter #(= :user (:type %)) (:history @session)))))
@@ -791,9 +792,9 @@
              [{:type :stream_start}
               {:type :error :error {:message "provider failed"}}])})
         thrown?
-        (try
+        (err/try*
           (do (agent/process-input! session "work") false)
-          (catch Object _ true))]
+          (catch :all _ true))]
     (is (true? thrown?))
     (is (= 1 @closes))
     (is (= :closed (:state @session)))
@@ -806,9 +807,9 @@
     (doseq [enqueue [(fn [] (agent/steer-session! session "steer"))
                      (fn [] (agent/follow-up-session! session "follow"))]]
       (is (= :session-closed
-             (try
+             (err/try*
                (do (enqueue) nil)
-               (catch Object error (:category (ex-data error)))))))
+               (catch :all error (:category (ex-data error)))))))
     (is (empty? (:steering-queue @session)))
     (is (empty? (:followup-queue @session)))))
 
@@ -819,9 +820,9 @@
            (execution/make-environment
              {:cleanup (fn [] (throw (ex-info "cleanup failed" {})))})})
         thrown?
-        (try
+        (err/try*
           (do (agent/close-session! session) false)
-          (catch Object _ true))
+          (catch :all _ true))
         endings (filter #(= :session_end (:type %))
                         (agent/session-events session))]
     (is (true? thrown?))
@@ -858,9 +859,9 @@
                    (fn [_]
                      (throw (ex-info "bad credentials"
                                      {:category :authentication})))})
-        thrown? (try
+        thrown? (err/try*
                   (do (agent/process-input! session "work") false)
-                  (catch Object _ true))]
+                  (catch :all _ true))]
     (is (true? thrown?))
     (is (= :closed (:state @session)))
     (is (= 1 @cleanups))

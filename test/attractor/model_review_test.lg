@@ -1,7 +1,8 @@
 (ns attractor.model-review-test
   (:require [clojure.test :refer [deftest is]] [json :as json]
             [attractor.llm :as llm] [attractor.model-review :as model]
-            [attractor.embedded-review :as review]))
+            [attractor.embedded-review :as review]
+            [attractor.rt.text :as text]))
 (defn setup [& [on-request]]
   (let [requests (atom [])
         adapter (llm/make-adapter "mock"
@@ -12,7 +13,7 @@
                      :tool_calls [] :finish_reason :stop :usage {}})
                   (fn [_] []))]
     {:requests requests :options {:context_window 6000 :reserve_tokens 1200 :max_output_tokens 1000
-                                  :count_tokens #(count (bytes %))
+                                  :count_tokens #(count (text/utf8-bytes %))
                                   :client (llm/make-client {:providers {"mock" adapter} :default_provider "mock"})}}))
 (deftest native-review-is-structured-fresh-and-without-tools
   (let [{:keys [requests options]} (setup)

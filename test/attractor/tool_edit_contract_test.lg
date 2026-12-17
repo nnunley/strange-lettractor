@@ -2,16 +2,17 @@
   (:require [clojure.test :refer [deftest is]]
             [os :as os]
             [attractor.execution :as execution]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 ;; Edit targets are exact text: whitespace is exact text, not an empty old_string.
 ;; Exercise the actual Anthropic/Gemini tool executors and local file environment.
 (defn- edit-result [executor environment old-text new-text replace-all]
-  (try
+  (err/try*
     {:replacements
      (executor {"file_path" "sample.txt" "old_string" old-text
                 "new_string" new-text "replace_all" replace-all} environment)}
-    (catch Object error {:category (:category (ex-data error))})))
+    (catch :all error {:category (:category (ex-data error))})))
 
 (deftest profile-edits-accept-exact-whitespace-targets
   (doseq [make-profile [profiles/create-anthropic-profile profiles/create-gemini-profile]]

@@ -18,8 +18,10 @@
    otherwise it is refused with a chmod hint."
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
-            [io :as io]
-            [os :as os]))
+            [attractor.rt.env :as env]
+            [attractor.rt.proc :as proc]
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]))
 
 (def protocols
   #{:openai-responses :anthropic-messages :gemini-generate-content :openai-chat-completions})
@@ -152,8 +154,8 @@
   "Parse one attractor.edn text into {id entry}. Only the :providers key is
    understood; anything else is an error so typos cannot silently disappear."
   [source text]
-  (let [forms (try (edn/read-all-string (str text))
-                   (catch Object e (throw (configuration-error
+  (let [forms (err/try* (edn/read-all-string (str text))
+                   (catch :all e (throw (configuration-error
                                             (str "attractor.edn " source " is not readable EDN at "
                                                  (reader-position (ex-message e))
                                                  " (check quotes and brackets near there)")
@@ -175,7 +177,7 @@
 (defn- file-mode
   "Octal permission string of a file, or nil when it cannot be determined."
   [path]
-  (let [attempt (fn [& args] (let [r (try (apply os/sh args) (catch Object _ nil))]
+  (let [attempt (fn [& args] (let [r (err/try* (apply proc/sh args) (catch :all _ nil))]
                                (when (and r (= 0 (:exit r))) (str/trim (:out r)))))]
     (or (attempt "/usr/bin/stat" "-f" "%Lp" path)
         (attempt "/usr/bin/stat" "-c" "%a" path)
@@ -191,22 +193,22 @@
                  {:source path}))))))
 
 (defn user-config-path []
-  (let [xdg (present (os/getenv "XDG_CONFIG_HOME"))
-        home (present (os/getenv "HOME"))]
+  (let [xdg (present (env/getenv "XDG_CONFIG_HOME"))
+        home (present (env/getenv "HOME"))]
     (cond xdg (str (strip-slash xdg) "/attractor/attractor.edn")
           home (str (strip-slash home) "/.config/attractor/attractor.edn")
           :else nil)))
 
 (defn project-config-path []
-  (or (present (os/getenv "ATTRACTOR_CONFIG"))
-      (str (os/cwd) "/attractor.edn")))
+  (or (present (env/getenv "ATTRACTOR_CONFIG"))
+      (str (env/cwd) "/attractor.edn")))
 
 (defn- read-file
   "Read one file. A file that holds credentials must be private to its
    owner."
   [path]
-  (when (and path (os/stat path))
-    (let [parsed (parse-config path (io/slurp path))]
+  (when (and path (fs/stat path))
+    (let [parsed (parse-config path (fs/slurp path))]
       (when (some #(or (:api_key %) (seq (:credential_headers %))) (vals parsed))
         (require-private! path))
       parsed)))
@@ -250,7 +252,7 @@
   "Effective base URL: explicit value, <ID>_BASE_URL, then the definition.
    nil when nothing is configured."
   [id & [explicit env-fn]]
-  (let [get-env (or env-fn os/getenv)
+  (let [get-env (or env-fn env/getenv)
         p (str/lower-case (str id))]
     (or (when (present explicit) (strip-slash explicit))
         (when-let [u (env-get get-env (env-name p "_BASE_URL"))] (strip-slash u))
@@ -270,7 +272,7 @@
   "Effective API key: explicit value, the first present variable from
    key-env-names, then a key held in a config file. nil when none is set."
   [id & [explicit env-fn]]
-  (let [get-env (or env-fn os/getenv)
+  (let [get-env (or env-fn env/getenv)
         d (definition id)]
     (or (present explicit)
         (some (fn [name] (env-get get-env name)) (key-env-names id))
@@ -286,7 +288,7 @@
 (defn key-source
   "Where the effective key comes from: :environment, :file or nil."
   [id & [env-fn]]
-  (let [get-env (or env-fn os/getenv)]
+  (let [get-env (or env-fn env/getenv)]
     (cond (some (fn [name] (env-get get-env name)) (key-env-names id)) :environment
           (:api_key (definition id)) :file
           (and (:api_key_from (definition id)) (api-key id nil get-env)) :borrowed
@@ -299,7 +301,7 @@
   "One row per configured provider with its effective values and sources,
    for `attractor providers`. Keys are never printed, only their presence."
   [& [env-fn]]
-  (let [get-env (or env-fn os/getenv)]
+  (let [get-env (or env-fn env/getenv)]
     (mapv (fn [id]
             (let [d (definition id)]
               {:id id
@@ -359,7 +361,7 @@
    environment or config files and :credential_headers values. Used only to
    scrub them out of anything written or printed."
   [& [env-fn]]
-  (let [get-env (or env-fn os/getenv)]
+  (let [get-env (or env-fn env/getenv)]
     (vec (distinct
            (remove str/blank?
                    (concat (keep (fn [id] (api-key id nil get-env)) (ids))

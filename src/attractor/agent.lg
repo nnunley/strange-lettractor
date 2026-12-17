@@ -1,8 +1,8 @@
 (ns attractor.agent
   (:require [attractor.tools :as tools] [attractor.text :as text] [attractor.ids :as ids] [attractor.mcp :as mcp] [attractor.skills :as skills] [clojure.string :as str]
-            [os :as os]
-            [io :as io]
-            [json :as json]
+            [attractor.rt.env :as env]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.json :as rjson]
             [attractor.llm :as llm]
             [attractor.reasoning :as reasoning]
             [attractor.repair :as repair]
@@ -15,14 +15,18 @@
             [attractor.harness :as harness]
             [attractor.refiner :as refiner]
             [attractor.operation-owner :as operation-owner]
-            [attractor.evaluator :as evaluator]))
+            [attractor.evaluator :as evaluator]
+            [attractor.rt.error :as err]
+            [attractor.rt.text :as rtext]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 ;; Provider-profile tool output limits (raw events keep everything; the
 ;; model sees bounded head/tail content).
 (defn- acquire-session-lock! [lock]
   (loop []
     (when-not (compare-and-set! lock false true)
-      (core/sleep 1)
+      (scope/sleep 1)
       (recur))))
 
 (defn- with-session-lock [session operation]
@@ -46,14 +50,14 @@
             *delivering-session-ids* (conj *delivering-session-ids* (:id @session))]
     (let [stored-listener (:event_fn @session)]
       (when stored-listener
-        (try
+        (err/try*
           (stored-listener stamped)
-          (catch Object e
+          (catch :all e
             (swap! (:listener_errors @session) conj e))))
       (when (and listener (not= listener stored-listener))
-        (try
+        (err/try*
           (listener stamped)
-          (catch Object e
+          (catch :all e
             (swap! (:listener_errors @session) conj e))))))
   stamped)
 
@@ -131,11 +135,11 @@
   (when-let [execute (or (:inspect_command environment)
                          (when-let [exec-command (:exec_command environment)]
                            (fn [cmd] (exec-command cmd 5000 nil nil))))]
-    (try
+    (err/try*
       (let [result (execute command)]
         (when (= 0 (:exit_code result))
           (str/trim (:stdout result))))
-      (catch Object _ nil))))
+      (catch :all _ nil))))
 
 (defn- directory-chain [root working-dir]
   (if (or (str/blank? root)
@@ -179,7 +183,7 @@
               (recur (rest remaining) docs used)
               (let [document (str "# " path "\n" (read-text path))
                     total (+ used (if (seq docs) 2 0)
-                             (count (bytes document)))]
+                             (count (rtext/utf8-bytes document)))]
                 (if (<= total 32768)
                   (recur (rest remaining)
                          (conj docs document) total)
@@ -188,7 +192,7 @@
                     ;; Keep labels, separators and marker inside the same budget.
                     ;; A single truncated fragment renders identically in prompts
                     ;; and can reclaim space from an exactly-full earlier entry.
-                    [(str (text/utf8-prefix rendered (- 32768 (count (bytes marker))))
+                    [(str (text/utf8-prefix rendered (- 32768 (count (rtext/utf8-bytes marker))))
                           marker)]))))))))))
 
 (defn- valid-metadata-string [value]
@@ -295,7 +299,7 @@
         (operation-owner/finish! operation)
         result)
       (finally
-        (try (operation-owner/close! operation) (catch Object _ nil))
+        (err/try* (operation-owner/close! operation) (catch :all _ nil))
         (swap! owners dissoc id)))))
 
 ;; Create an Agent Session
@@ -391,7 +395,7 @@
           skills-block (skills/render-skills-block
                          {:roster skill-roster :loaded (vec (:loaded skill-result))})
           harness-initial (or (:harness options)
-                              (when (and (:harness_path options) (io/file-exists? (:harness_path options)))
+                              (when (and (:harness_path options) (fs/exists? (:harness_path options)))
                                 (:harness_path options))
                               (:harness_bootstrap options) (:harness_path options))
           harness-atom (cond
@@ -489,7 +493,7 @@
                                  :list-dir (:list-dir skill-access)
                                  :approvals mcp-approvals
                                  :write-approvals (:mcp_write_approvals options)
-                                 :token-reader (fn [name] (os/getenv name))
+                                 :token-reader (fn [name] (env/getenv name))
                                  :oauth-authorizer (:mcp_oauth_authorizer options)
                                  :credential-store (:mcp_credential_store options)))]
           (emit-event! session {:type :mcp_admitted
@@ -580,51 +584,51 @@
     (let [errors (atom [])]
       (try
         (when-let [operation (some-> (:context_owner @session) deref)]
-          (try (operation-owner/close! operation)
-               (catch Object e
+          (err/try* (operation-owner/close! operation)
+               (catch :all e
                  (when-not (contains? #{:cancelled :operation-cancelled} (:category (ex-data e)))
                    (swap! errors conj e)))))
         (when-let [operation (some-> (:refinement_owner @session) deref)]
-          (try (operation-owner/close! operation)
-               (catch Object e
+          (err/try* (operation-owner/close! operation)
+               (catch :all e
                  (when-not (contains? #{:cancelled :operation-cancelled} (:category (ex-data e)))
                    (swap! errors conj e)))))
         (when-let [close-stream (:active_stream_close @session)]
-          (try
+          (err/try*
             (close-stream)
-            (catch Object e (swap! errors conj e))))
+            (catch :all e (swap! errors conj e))))
         (swap! session assoc :active_stream_close nil)
         (when-let [cleanup (get-in @session [:execution_env :cleanup])]
-          (try
+          (err/try*
             (cleanup)
-            (catch Object e (swap! errors conj e))))
+            (catch :all e (swap! errors conj e))))
         ;; Environment cleanup first cancels any native command a tool owns;
         ;; then joined operation scopes stop authored computation before return.
         (doseq [operation (vals @(:dynamic_tool_owners @session))]
-          (try (operation-owner/close! operation)
-               (catch Object e
+          (err/try* (operation-owner/close! operation)
+               (catch :all e
                  (when-not (contains? #{:cancelled :operation-cancelled} (:category (ex-data e)))
                    (swap! errors conj e)))))
         (doseq [[agent-id _] (:subagents @session)]
-          (try
+          (err/try*
             (close-subagent! session agent-id)
-            (catch Object e (swap! errors conj e))))
+            (catch :all e (swap! errors conj e))))
         (when-let [h (:harness @session)]
-          (try
+          (err/try*
             (harness/persist! h)
             (harness/detach! h (get-in @session [:provider_profile :tool_registry]))
-            (catch Object e (swap! errors conj e))))
+            (catch :all e (swap! errors conj e))))
         (doseq [close-mcp (:mcp_close_fns @session)]
-          (try
+          (err/try*
             (close-mcp)
-            (catch Object e (swap! errors conj e))))
+            (catch :all e (swap! errors conj e))))
         (finally
           (when (seq @errors)
             (reset! (:cleanup_error @session) (first @errors)))
           (swap! session assoc :cleanup_done true))))
     (loop []
       (when-not (:cleanup_done @session)
-        (core/sleep 1)
+        (scope/sleep 1)
         (recur))))
   (when-let [error @(:cleanup_error @session)]
     (throw error))
@@ -636,10 +640,10 @@
 (defn close-session! [session & [on-event]]
   (with-session-lock session (fn [] (swap! session assoc :state :closed)))
   (let [cleanup-error
-        (try
+        (err/try*
           (cleanup-session! session)
           nil
-          (catch Object e e))]
+          (catch :all e e))]
     (emit-session-end!
       session
       (if cleanup-error {:cleanup_error (str cleanup-error)} {})
@@ -651,10 +655,10 @@
 (defn- close-session-after-error! [session error on-event]
   (with-session-lock session (fn [] (swap! session assoc :state :closed)))
   (let [cleanup-error
-        (try
+        (err/try*
           (cleanup-session! session)
           nil
-          (catch Object e e))]
+          (catch :all e e))]
     (emit-session-end!
       session
       (cond-> {:error (str error)}
@@ -858,11 +862,11 @@
 
 (defn- normalize-tool-arguments [arguments]
   (if (string? arguments)
-    (try
-      (json/read-json arguments)
+    (err/try*
+      (rjson/read arguments)
       ;; Keep malformed provider output invalid. Replacing it with an empty
       ;; object could satisfy a permissive schema and execute the tool.
-      (catch Object _ arguments))
+      (catch :all _ arguments))
     arguments))
 
 (defn- incident-text [value limit]
@@ -902,7 +906,7 @@
             (not (:ok? pre)) {:result (or (:message pre) "Pre-hook vetoed tool") :is_error true :skipped true}
             (nil? registered) {:result (str "Unknown tool: " tool-name) :is_error true :skipped true}
             :else
-            (try
+            (err/try*
               (let [_ (when-not (map? args)
                   (throw
                     (ex-info "Tool arguments must be a JSON object"
@@ -918,7 +922,7 @@
                  :is_error (boolean (when-let [error? (:result_is_error registered)]
                                       (error? raw-output)))
                  :skipped false})
-              (catch Object error {:result (str "Tool error (" tool-name "): " error)
+              (catch :all error {:result (str "Tool error (" tool-name "): " error)
                                    :incident (exception-incident session error
                                                {:tool_name tool-name :call_id call-id
                                                 :arguments (if (<= (count (pr-str raw-args)) 8000)
@@ -1000,9 +1004,9 @@
                :tool_calls []})))
       (finally
         (when-let [close-stream (:active_stream_close @session)]
-          (try
+          (err/try*
             (close-stream)
-            (catch Object _ nil)))
+            (catch :all _ nil)))
         (swap! session assoc :active_stream_close nil)))))
 
 (defn- tool-call-signature [tool-call]
@@ -1114,8 +1118,8 @@
                          projected)
               _ (cm/check-spend! session)
               _ (swap! session assoc :context_measurement (cm/measure prepared limits))
-              outcome (try {:response (generate (assoc prepared :max_tokens (:output limits)))}
-                           (catch Object e {:error e}))]
+              outcome (err/try* {:response (generate (assoc prepared :max_tokens (:output limits)))}
+                           (catch :all e {:error e}))]
           (if-let [e (:error outcome)]
             (let [data (ex-data e)]
               (if (and (= :context-length (:category data)) (zero? attempt)
@@ -1135,8 +1139,8 @@
 
 (defn- refine-session! [session trigger options]
   (if (get-in @session [:config :interactive_refinement])
-    (try (request-refinement! session trigger options)
-         (catch Object e
+    (err/try* (request-refinement! session trigger options)
+         (catch :all e
            (if (and (= :refiner-busy (:category (ex-data e)))
                     (contains? #{:step-interval :loop-detected} trigger))
              {:coalesced true}
@@ -1150,8 +1154,8 @@
     (when (and (:harness @session) (:auto_refine config) (not (:frozen_harness config))
                (pos? interval) (> step warmup) (zero? (mod (- step warmup) interval))
                (not (session-stopped? session)))
-      (try (refine-session! session :step-interval nil)
-           (catch Object e
+      (err/try* (refine-session! session :step-interval nil)
+           (catch :all e
              (when-not (session-stopped? session)
                (event-fn {:type :refine_error :error (str e)})))))))
 
@@ -1279,12 +1283,12 @@
                                :abort_signal
                                (get-in @session [:llm_abort_controller :signal])}
                       response
-                      (try
+                      (err/try*
                         (refresh-context-capacity! session owner request event-fn)
                         (check-context-usage! session event-fn)
                         (when-not (session-stopped? session)
                           (generate-with-context! session owner request stream-fn complete-fn event-fn))
-                        (catch Object e
+                        (catch :all e
                           (if (session-stopped? session)
                             nil
                             (do
@@ -1355,9 +1359,9 @@
                                                  "Try a different approach.")]
                                         (when (and (:harness @session) (:auto_refine config)
                                                    (not (:frozen_harness config)))
-                                          (try
+                                          (err/try*
                                             (refine-session! session :loop-detected {:instructions warning})
-                                            (catch Object _ nil)))
+                                            (catch :all _ nil)))
                                         (when (append-history-if-open!
                                                 session
                                                 {:type :steering :role :user
@@ -1388,9 +1392,9 @@
         (case (:kind decision)
           :stopped result
           :followup
-          (try
+          (err/try*
             (process-input-cycle! session (:input decision) on-event true {:owner owner :input_type (:input_type decision)})
-            (catch Object e
+            (catch :all e
               (if (and (session-stopped? session)
                        (= :session-closed (:category (ex-data e))))
                 result
@@ -1455,14 +1459,14 @@
 (defn- launch-subagent-run! [parent admission]
   (when-let [completion (:completion admission)]
     (let [agent-id (:agent_id admission) child (:child admission)]
-      (core/future
+      (scope/future
         (loop [entry (:input admission)]
-          (let [result (try
+          (let [result (err/try*
                          (let [output (binding [*event-origin* (:origin entry)]
                                         (process-input! child (:input entry)))]
                            {:output output :success true
                             :turns_used (subagent-turn-count child)})
-                         (catch Object e {:output (str e) :success false
+                         (catch :all e {:output (str e) :success false
                                           :turns_used (subagent-turn-count child)}))
                 decision
                 (with-session-lock parent
@@ -1603,14 +1607,14 @@
               (child-skill-options parent (subagent-arg arguments "skills"))))
           agent-id (:id @child)]
       (let [admission
-            (try
+            (err/try*
               (with-session-lock parent
                 (fn []
                   (parent-open! parent)
                   (swap! parent assoc-in [:subagents agent-id]
                          {:id agent-id :session child :status :starting :future nil :result nil})
                   (admit-subagent-run! parent agent-id task)))
-              (catch Object e
+              (catch :all e
                 ;; A child constructed outside the lock but not registered is
                 ;; ours to close; parent cleanup could not have observed it.
                 (close-session! child)
@@ -1777,14 +1781,14 @@
       (when (= :cancelled @admission) (throw (cancelled-turn-error session)))
       result)
     (let [pending (Object.)
-          task (core/future
-                 (try
+          task (scope/future
+                 (err/try*
                    (let [result (process-input-cycle! session prompt nil false {:hooks hooks :admission admission})]
                      (when (= :cancelled @admission) (throw (cancelled-turn-error session)))
                      {:value result})
-                   (catch Object error {:error error})))]
+                   (catch :all error {:error error})))]
       (loop []
-        (let [result (deref task 5 pending)]
+        (let [result (wait/deref task 5 pending)]
           (cond
             (not (identical? pending result))
             (if-let [error (:error result)]
@@ -1822,7 +1826,7 @@
             int-option (fn [key fallback]
                          (let [value (node-option key fallback)
                                n (if (integer? value) value
-                                   (try (Integer/parseInt (str value)) (catch Object _ -1)))]
+                                   (err/try* (Integer/parseInt (str value)) (catch :all _ -1)))]
                            (when (neg? n) (throw (ex-info "Invalid harness cadence" {:category :configuration :attribute key})))
                            n))
             harness-bootstrap (node-option "harness.bootstrap" (:harness_bootstrap merged-options))
@@ -1854,9 +1858,9 @@
                               created))
                 hooks (merge (:tool_hooks static-options) (:tool_hooks dynamic-options) (:attractor.tool-hooks/invocation node))
                 admission (atom (if (and cancelled? (cancelled?)) :cancelled :pending))]
-            (try
+            (err/try*
               (run-agent-turn-with-cancellation! session prompt cancelled? hooks admission)
-              (catch Object e
+              (catch :all e
                 ;; A newly created but never admitted session is owned only
                 ;; while its current owner remains nil. If a successor used the
                 ;; published session, neither nil nor this stale token matches.

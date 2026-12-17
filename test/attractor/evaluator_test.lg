@@ -1,11 +1,12 @@
 (ns attractor.evaluator-test
   "Unit tests for attractor.evaluator: scoped let-go execution,
    bounded timeouts, error handling, and dynamic tool authoring."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [attractor.evaluator :as eval]
             [attractor.harness :as harness]
-            [attractor.profiles :as profiles]))
+            [attractor.profiles :as profiles]
+            [attractor.rt.error :as err]))
 
 (deftest eval-code-basic-and-env-test
   ;; Basic arithmetic & string operations
@@ -30,6 +31,12 @@
   (let [r-syntax (eval/eval-code "(+ 10 (* 2)")]
     (is (= :error (:status r-syntax)))
     (is (= :syntax_error (:category r-syntax))))
+
+  ;; Input after the last complete form is rejected, never dropped
+  (doseq [code ["1)) (+ 1 2)" "1) (eval 2" "#=(+ 1 2)"]]
+    (let [r (eval/eval-code code)]
+      (is (= :error (:status r)) code)
+      (is (= :syntax_error (:category r)) code)))
 
   ;; Runtime error
   (let [r-runtime (eval/eval-code "(/ 10 0)")]
@@ -71,6 +78,12 @@
       (is (some? restored-tool))
       (is (= 100 ((:executor restored-tool) {"a" 10 "b" 10} {}))))))
 
+(deftest tool-code-with-trailing-input-is-rejected
+  (doseq [code ["(fn [args env] 1)] [(eval 1)" "(fn [args env] 1)) (eval 1)" "#=(fn [args env] 1)"]]
+    (let [data (err/try* (eval/make-dynamic-tool "t" "" {} code) nil
+                         (catch :all e (ex-data e)))]
+      (is (= :read-error (:category data)) code))))
+
 (deftest eval-letgo-tool-test
   (let [eval-tool (eval/eval-letgo-tool)]
     (is (= "eval_letgo" (get-in eval-tool [:definition :name])))
@@ -84,22 +97,42 @@
       (is (str/includes? err "Evaluation Error [runtime_error]")))))
 
 (deftest timed-out-evaluation-is-joined-before-return
+  ;; Model code reaches blocking host operations only through env.
   (let [marker (atom false)
-        result (eval/eval-code "(do (core/sleep 250) (reset! (:marker env) true))"
-                              {:timeout_ms 100 :env {:marker marker}})]
+        result (eval/eval-code "(do ((:sleep env) 250) (reset! (:marker env) true))"
+                              {:timeout_ms 100 :env {:marker marker :sleep core/sleep}})]
     (is (= :timeout (:status result)))
     (core/sleep 350)
     (is (false? @marker))))
 
+(deftest host-access-from-model-code-is-a-subset-violation
+  (doseq [[code sym] [["(core/sleep 250)" 'core/sleep] ["(os/sh \"ls\")" 'os/sh]
+                      ["(eval '(+ 1 2))" 'eval] ["(System/currentTimeMillis)" 'System/currentTimeMillis]]]
+    (let [result (eval/eval-code code)]
+      (is (= :error (:status result)) code)
+      (is (= :subset-violation (:category result)) code)
+      (is (= sym (:symbol result)) code)
+      (is (str/includes? (:error result) (str sym)) code)))
+  (testing "nothing runs before the check"
+    (let [marker (atom false)]
+      (eval/eval-code "(reset! (:marker env) true) (os/sh \"ls\")" {:env {:marker marker}})
+      (is (false? @marker))))
+  (testing "the eval_letgo tool reports the violation to the model"
+    (is (str/includes? ((:executor (eval/eval-letgo-tool)) {"code" "(os/sh \"ls\")"} {})
+                       "Evaluation Error [subset-violation]: `os/sh`")))
+  (testing "a dynamic tool outside the subset is not compiled"
+    (let [error (err/try* (eval/compile-tool-fn "(fn [args env] (os/sh \"ls\"))") nil (catch :all e e))]
+      (is (= :subset-violation (:category (ex-data error)))))))
+
 (deftest compilation-rejects-top-level-execution
-  (let [error (try (eval/compile-tool-fn "(do (fn [args env] 1))") nil (catch Object e e))]
+  (let [error (err/try* (eval/compile-tool-fn "(do (fn [args env] 1))") nil (catch :all e e))]
     (is (some? error))))
 
 (deftest tool-exceptions-are-never-replayed
   (let [calls (atom 0)
         tool (eval/make-dynamic-tool "fails" "" {}
                (fn [& args] (swap! calls inc) (throw (ex-info "failure" {}))))]
-    (try ((:executor tool) {} {}) (catch Object _ nil))
+    (err/try* ((:executor tool) {} {}) (catch :all _ nil))
     (is (= 1 @calls))))
 
 (deftest recursive-and-macro-loops-cancel-and-join
@@ -116,5 +149,44 @@
         host {:definition {:name "shell" :description "host shell" :parameters {:type "object"}} :executor (fn [_ _] "host")}]
     (profiles/register-tool! registry host)
     (harness/apply-edit! h {:kind "tool" :id "shell" :action "create" :content "(fn [args env] 42)"})
-    (is (some? (try (eval/load-harness-tools! registry h) nil (catch Object e e))))
+    (is (some? (err/try* (eval/load-harness-tools! registry h) nil (catch :all e e))))
     (is (= host (profiles/registry-get registry "shell")))))
+
+(deftest persisted-tool-outside-the-subset-does-not-block-loading
+  (let [h (harness/make-harness) registry (profiles/make-tool-registry)]
+    (harness/apply-edit! h {:kind "tool" :id "good" :action "create" :content "(fn [args env] 42)"})
+    (harness/apply-edit! h {:kind "tool" :id "legacy" :action "create"
+                            :content "(fn [args env] (os/sh \"ls\"))"})
+    (is (= 2 (eval/load-harness-tools! registry h)))
+    (is (= 42 ((:executor (profiles/registry-get registry "good")) {} {})))
+    (is (str/includes? ((:executor (profiles/registry-get registry "legacy")) {} {})
+                       "Evaluation Error [subset-violation]: `os/sh`"))
+    (testing "later transactions recompile the stub instead of failing"
+      (is (str/includes? (eval/define-tool! registry h "other" "d" {} "(fn [args env] 7)")
+                         "Defined and registered dynamic tool: other"))
+      (is (= 7 ((:executor (profiles/registry-get registry "other")) {} {}))))
+    (testing "a new or changed definition outside the subset is still rejected"
+      (is (some? (err/try* (eval/define-tool! registry h "bad" "d" {} "(fn [args env] (os/sh \"x\"))")
+                           nil (catch :all e e))))
+      (is (nil? (profiles/registry-get registry "bad")))
+      (is (some? (err/try* (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] (eval 1))")
+                           nil (catch :all e e)))))
+    (testing "the model can repair the stub"
+      (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] :fixed)")
+      (is (= :fixed ((:executor (profiles/registry-get registry "legacy")) {} {}))))))
+
+(deftest persisted-tool-that-cannot-be-read-does-not-block-loading
+  (let [h (harness/make-harness) registry (profiles/make-tool-registry)]
+    (harness/apply-edit! h {:kind "tool" :id "good" :action "create" :content "(fn [args env] 42)"})
+    (harness/apply-edit! h {:kind "tool" :id "legacy" :action "create" :content "(fn [args env] 1)]"})
+    (is (= 2 (eval/load-harness-tools! registry h)))
+    (is (= 42 ((:executor (profiles/registry-get registry "good")) {} {})))
+    (is (str/includes? (str ((:executor (profiles/registry-get registry "legacy")) {} {}))
+                       "Evaluation Error [read-error]: Code could not be read"))
+    (testing "a new definition that cannot be read is still rejected"
+      (is (= :read-error (err/try* (eval/define-tool! registry h "bad" "d" {} "(fn [args env] 2)]")
+                                   nil (catch :all e (:category (ex-data e))))))
+      (is (nil? (profiles/registry-get registry "bad"))))
+    (testing "the model can repair the stub"
+      (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] :fixed)")
+      (is (= :fixed ((:executor (profiles/registry-get registry "legacy")) {} {}))))))

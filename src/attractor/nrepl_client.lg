@@ -1,6 +1,8 @@
 (ns attractor.nrepl-client
-  (:require [net :as net] [bencode :as bencode] [clojure.edn :as edn]
-            [attractor.ids :as ids]))
+  (:require [attractor.rt.net :as rnet] [clojure.edn :as edn]
+            [attractor.ids :as ids]
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category})))
 (defn connect!
@@ -10,26 +12,26 @@
   (let [timeout (get opts :response_timeout_ms 6000)]
     (when-not (and (integer? timeout) (pos? timeout))
       (fail! :invalid-options "response_timeout_ms must be positive"))
-    {:connection (net/dial (:host address) (:port address))
+    {:connection (rnet/dial (:host address) (:port address))
      :lock (atom false) :closed (atom false) :response_timeout_ms timeout}))
 
 (defn close! [client]
   ;; Do not acquire the request lock: closing must wake a blocked reader/writer.
   (reset! (:closed client) true)
-  (net/close! (:connection client)))
+  (rnet/close! (:connection client)))
 
 (defn stop-host!
   "Ask a CLI-owned adapter to stop. Acknowledgement means accepted, not that
    hub cleanup has completed. Embedded adapters do not expose this by default."
   [address]
-  (let [connection (net/dial (:host address) (:port address)) id (ids/uuid-text)]
+  (let [connection (rnet/dial (:host address) (:port address)) id (ids/uuid-text)]
     (try
-      (bencode/write! connection {"id" id "op" "attractor/stop"})
-      (let [reply (bencode/read! connection 6000)]
+      (rnet/bencode-write! connection {"id" id "op" "attractor/stop"})
+      (let [reply (rnet/bencode-read! connection 6000)]
         (when-not (= {"id" id "status" ["done"]} reply)
           (fail! :stop-rejected "Hub host did not acknowledge stop"))
         {:accepted true})
-      (finally (net/close! connection)))))
+      (finally (rnet/close! connection)))))
 
 (defn request!
   "Synchronous hub envelope. One outstanding request per connection; no retries.
@@ -39,23 +41,23 @@
     (when-not (and (map? request) (string? id)) (fail! :invalid-request "Expected a request map and string ID"))
     (loop []
       (when @(:closed client) (fail! :connection-closed "nREPL connection is closed"))
-      (when-not (compare-and-set! (:lock client) false true) (sleep 1) (recur)))
-    (try
+      (when-not (compare-and-set! (:lock client) false true) (scope/sleep 1) (recur)))
+    (err/try*
       (when @(:closed client) (fail! :connection-closed "nREPL connection is closed"))
-      (bencode/write! (:connection client) {"id" id "op" "attractor/request" "payload" (pr-str (dissoc request :id))})
-      (let [reply (bencode/read! (:connection client) (:response_timeout_ms client))]
+      (rnet/bencode-write! (:connection client) {"id" id "op" "attractor/request" "payload" (pr-str (dissoc request :id))})
+      (let [reply (rnet/bencode-read! (:connection client) (:response_timeout_ms client))]
         (when (nil? reply) (fail! :connection-closed "Hub closed the connection before replying"))
         (when-not (and (= id (get reply "id")) (some #{"done"} (get reply "status")) (string? (get reply "value")))
           (fail! :protocol-error "Invalid or uncorrelated nREPL response"))
-        (let [forms (try (edn/read-all-string (get reply "value"))
-                         (catch Object _ (fail! :protocol-error "Unreadable hub response envelope")))
+        (let [forms (err/try* (edn/read-all-string (get reply "value"))
+                         (catch :all _ (fail! :protocol-error "Unreadable hub response envelope")))
               envelope (first forms)]
           (when-not (and (= 1 (count forms)) (map? envelope) (= id (:id envelope))
                          (not= (contains? envelope :value) (contains? envelope :error)))
             (fail! :protocol-error "Invalid hub response envelope"))
           envelope))
-      (catch Object e
-        (try (close! client) (catch Object _ nil))
+      (catch :all e
+        (err/try* (close! client) (catch :all _ nil))
         (throw (ex-info (ex-message e)
                         (merge (ex-data e)
                                {:category (or (:category (ex-data e)) :transport-error)

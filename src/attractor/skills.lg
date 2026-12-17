@@ -19,9 +19,10 @@
   (:require [attractor.manifests :as manifests]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [hash :as hash]
-            [io :as io]
-            [os :as os]))
+            [attractor.rt.text :as text]
+            [attractor.rt.env :as env]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.error :as err]))
 
 (def per-skill-max-bytes
   "Maximum admitted prompt bytes for one skill (SKILL.md plus references)."
@@ -81,7 +82,7 @@
    variable reads as blank on this runtime, so blank never shadows $HOME."
   []
   (some #(when (non-blank-string? %) %)
-        [(os/getenv "ATTRACTOR_HOME") (os/getenv "HOME")]))
+        [(env/getenv "ATTRACTOR_HOME") (env/getenv "HOME")]))
 
 (defn user-skills-root
   "User skill root, honouring $ATTRACTOR_HOME before $HOME. Nil when neither
@@ -100,12 +101,12 @@
 (defn local-file-access
   "Real-filesystem accessors for the CLI and for tests that use temp dirs."
   []
-  {:read-text (fn [path] (try (io/slurp path) (catch Object _ nil)))
-   :file-exists (fn [path] (some? (os/stat path)))
+  {:read-text (fn [path] (err/try* (fs/slurp path) (catch :all _ nil)))
+   :file-exists (fn [path] (some? (fs/stat path)))
    :list-dir (fn [path]
-               (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
-                              (os/ls path)))
-                    (catch Object _ [])))})
+               (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                              (fs/ls path)))
+                    (catch :all _ [])))})
 
 (defn env-file-access
   "Adapt an agent execution environment to loader accessors. :list-dir is
@@ -114,13 +115,13 @@
   [environment]
   {:read-text (or (:read_text environment)
                   (when-let [read-file (:read_file environment)]
-                    (fn [path] (try (read-file path nil nil) (catch Object _ nil)))))
+                    (fn [path] (err/try* (read-file path nil nil) (catch :all _ nil)))))
    :file-exists (:file_exists environment)
    :list-dir (when-let [list-directory (:list_directory environment)]
                (fn [path]
-                 (try (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
+                 (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
                                 (list-directory path 1)))
-                      (catch Object _ []))))})
+                      (catch :all _ []))))})
 
 ;; ---------------------------------------------------------------------------
 ;; Manifest schema (data-only).
@@ -161,15 +162,15 @@
 (defn- parse-manifest! [text id manifest-path]
   "Parse and validate the manifest. Returns {:manifest :entries}; the
    entries come from the single validation pass."
-  (let [manifest (try (edn/read-string text)
-                      (catch Object _
+  (let [manifest (err/try* (edn/read-string text)
+                      (catch :all _
                         (fail! :skill-manifest-invalid {:skill_id id :reason :manifest-not-edn
                                                        :path manifest-path})))]
     {:manifest manifest :entries (validate-manifest! manifest id)}))
 
 (defn- read-or-nil [read-text path]
   (when read-text
-    (try (read-text path) (catch Object _ nil))))
+    (err/try* (read-text path) (catch :all _ nil))))
 
 (defn- manifest-info
   "Light manifest read: digest plus validated manifest, without bodies.
@@ -179,14 +180,14 @@
   (when (non-blank-string? root)
     (let [manifest-path (str root "/" id "/" manifest-file)]
       (if (and file-exists
-               (try (not (file-exists manifest-path)) (catch Object _ false)))
+               (err/try* (not (file-exists manifest-path)) (catch :all _ false)))
         nil
         (let [text (read-or-nil read-text manifest-path)]
           (when (nil? text)
             (fail! :skill-manifest-invalid {:skill_id id :reason :manifest-unreadable
                                            :path manifest-path}))
           (let [{:keys [manifest]} (parse-manifest! text id manifest-path)]
-            {:manifest-digest (hash/sha256 text)
+            {:manifest-digest (text/sha256-hex text)
              :revision (str (:revision manifest))
              :description (:description manifest)}))))))
 
@@ -196,8 +197,8 @@
 
 
 (defn- present? [file-exists path]
-  (try (boolean (when file-exists (file-exists path)))
-       (catch Object _ true)))
+  (err/try* (boolean (when file-exists (file-exists path)))
+       (catch :all _ true)))
 
 (defn- assemble-body
   "Assemble the prompt body: SKILL.md verbatim, references with headers."
@@ -221,7 +222,7 @@
                                                :path path})
                 (fail! :skill-manifest-invalid {:skill_id id :reason :listed-file-missing
                                                :path path})))
-            (when-not (= sha256 (hash/sha256 content))
+            (when-not (= sha256 (text/sha256-hex content))
               (fail! :skill-digest-mismatch {:skill_id id :path path
                                             :expected sha256}))
             {:path path :content content}))
@@ -234,11 +235,11 @@
     (when (nil? text)
       (fail! :skill-manifest-invalid {:skill_id id :reason :manifest-unreadable
                                      :path manifest-path}))
-    (let [manifest-digest (hash/sha256 text)
+    (let [manifest-digest (text/sha256-hex text)
           {:keys [manifest entries]} (parse-manifest! text id manifest-path)
           file-contents (read-listed-files root id entries read-text file-exists)
           body (assemble-body file-contents)
-          byte-count (count (bytes body))]
+          byte-count (count (text/utf8-bytes body))]
       (when (> byte-count per-skill-max-bytes)
         (fail! :skill-budget-exceeded {:skill_id id :bytes byte-count
                                       :limit per-skill-max-bytes}))
@@ -286,7 +287,7 @@
    the loaded skills. Identical selections compare equal; any revision
    change alters the digest. Bodies are covered by their digests."
   [loaded]
-  (hash/sha256
+  (text/sha256-hex
     (pr-str (sort-by first (mapv (fn [skill] [(:id skill) (str (:revision skill))
                                               (:manifest-digest skill)])
                                  loaded)))))
@@ -328,7 +329,7 @@
                                        read-text file-exists (or approvals {}))
                          ids)
           loaded (mapv :loaded resolved)
-          total (reduce + 0 (map #(count (bytes (render-skill-element %))) loaded))]
+          total (reduce + 0 (map #(count (text/utf8-bytes (render-skill-element %))) loaded))]
       (when (> total total-max-bytes)
         (fail! :skill-budget-exceeded {:skill_ids ids :bytes total :limit total-max-bytes}))
       (let [config-digest (skills-config-digest loaded)]
@@ -385,23 +386,23 @@
    explicit marker instead of silent truncation."
   [roster]
   (let [lines (roster-lines roster)
-        marker-bytes (count (bytes roster-truncation-marker))]
+        marker-bytes (count (text/utf8-bytes roster-truncation-marker))]
     (loop [remaining lines kept [] used 0]
       (if (empty? remaining)
         {:text (str/join "\n" kept) :truncated false :omitted 0}
         (let [line (first remaining)
-              cost (+ (if (seq kept) 1 0) (count (bytes line)))
+              cost (+ (if (seq kept) 1 0) (count (text/utf8-bytes line)))
               tail (rest remaining)]
           (if (> (+ used cost) roster-max-bytes)
             (let [omitted (inc (count tail))
                   suffix (str "\n" roster-truncation-marker
                               " (" omitted " omitted)")
-                  suffix-bytes (count (bytes suffix))
+                  suffix-bytes (count (text/utf8-bytes suffix))
                   trimmed (loop [k kept u used]
                             (if (or (empty? k) (<= (+ u suffix-bytes) roster-max-bytes))
                               k
                               (let [dropped (peek k)
-                                    freed (+ (count (bytes dropped))
+                                    freed (+ (count (text/utf8-bytes dropped))
                                              (if (> (count k) 1) 1 0))]
                                 (recur (pop k) (- u freed)))))]
               {:text (str (str/join "\n" trimmed) suffix)
@@ -423,7 +424,7 @@
                   roster)
    :truncated (:truncated roster-render)
    :omitted (:omitted roster-render)
-   :digest (hash/sha256
+   :digest (text/sha256-hex
              (pr-str (sort-by first
                               (mapv (fn [entry] [(:id entry) (str (:revision entry))
                                                  (:manifest-digest entry)])
@@ -463,13 +464,13 @@
    per-skill entries."
   [read-text file-exists path]
   (if (or (nil? path) (false? (when file-exists
-                                (try (file-exists path) (catch Object _ false)))))
+                                (err/try* (file-exists path) (catch :all _ false)))))
     {}
     (let [text (read-or-nil read-text path)]
       (if (nil? text)
         {}
-        (let [data (try (edn/read-string text)
-                        (catch Object _
+        (let [data (err/try* (edn/read-string text)
+                        (catch :all _
                           (fail! :skill-approvals-invalid {:path path})))]
           (when-not (map? data)
             (fail! :skill-approvals-invalid {:path path :reason :not-a-map}))
@@ -518,7 +519,7 @@
 (defn write-approvals!
   "Persist the approvals map to path (EDN)."
   [path approvals]
-  (io/spit path (pr-str approvals))
+  (fs/spit path (pr-str approvals))
   approvals)
 
 (defn revoke-approval

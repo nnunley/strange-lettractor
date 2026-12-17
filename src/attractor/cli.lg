@@ -1,7 +1,7 @@
 (ns attractor.cli
   (:require [clojure.string :as str]
-            [os :as os]
-            [io :as io]
+            [attractor.rt.proc :as proc]
+            [attractor.rt.io :as rio]
             [attractor.parser :as parser]
             [attractor.pipeline :as pipeline]
             [attractor.context :as context]
@@ -9,7 +9,7 @@
             [attractor.task-review-bindings :as task-review-bindings]
             [attractor.interviewer :as interviewer]
             [attractor.hub-http :as hub-http]
-            [http :as http]
+            [attractor.rt.http-server :as http-server]
             [attractor.llm :as llm]
             [attractor.fan-in-llm :as fanin-llm]
             [attractor.agent :as agent]
@@ -28,7 +28,13 @@
             [attractor.mcp :as mcp]
             [attractor.skill-eval :as skill-eval]
             [clojure.core :as core]
-            [clojure.edn :as edn]))
+            [clojure.edn :as edn]
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.env :as env]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.http :as rhttp]))
 
 (defn- find-arg-val [args flag]
   (loop [rem args]
@@ -57,7 +63,7 @@
 
       (= "--params-file" (first rem))
       (let [p (second rem)
-            parsed (try (edn/read-string (io/slurp p)) (catch Object e {::bad (str e)}))]
+            parsed (err/try* (edn/read-string (fs/slurp p)) (catch :all e {::bad (str e)}))]
         (cond
           (nil? p) (recur (subvec rem 1) flags file trust
                           (conj errors "--params-file expects a path"))
@@ -88,7 +94,7 @@
   (let [res (parse-parameter-args args)]
     (when (seq (:errors res))
       (doseq [err (:errors res)] (println (str "Error: " err)))
-      (os/exit 2))
+      (proc/exit 2))
     res))
 
 (def ^:private agent-option-flags
@@ -118,7 +124,7 @@
     (when-not (and (integer? timeout) (pos? timeout))
       (throw (ex-info "--timeout-ms must be a positive integer" {:category :configuration_error})))
     {:agent agent
-     :working_dir (or (find-arg-val args "--cwd") (os/cwd))
+     :working_dir (or (find-arg-val args "--cwd") (env/cwd))
      :model (find-arg-val args "--model")
      :tools (if (str/blank? tools) [] (mapv str/trim (str/split tools #",")))
      :permission_mode mode :sandbox sandbox :approval_policy approval :timeout_ms timeout
@@ -127,7 +133,7 @@
 (defn- hub-call!
   "Submit one hub request from the CLI and unwrap its reply."
   [hub op fields]
-  (let [reply (deref (hub/request! hub (merge {:id (ids/uuid-text) :op op} fields))
+  (let [reply (wait/deref (hub/request! hub (merge {:id (ids/uuid-text) :op op} fields))
                      30000 {:error {:category :request-timeout :message (str (name op) " timed out")}})]
     (if-let [error (:error reply)]
       (throw (ex-info (or (:message error) (str (name op) " failed"))
@@ -148,10 +154,10 @@
             (cond
               final? (deref completion)
               (realized? completion) (recur next-cursor true)
-              :else (do (core/sleep 20) (recur next-cursor false))))))
+              :else (do (scope/sleep 20) (recur next-cursor false))))))
       (finally
-        (try (hub-call! hub :client/detach {:client_id (:client_id client)})
-             (catch Object _ nil))))))
+        (err/try* (hub-call! hub :client/detach {:client_id (:client_id client)})
+             (catch :all _ nil))))))
 
 (declare make-codergen-backend-from-args make-fan-in-ranker-from-args console-session-options)
 
@@ -174,10 +180,10 @@
     (let [path (find-arg-val args "--repair-config")]
       (when (or (str/blank? path) (str/starts-with? path "--"))
         (throw (ex-info "--repair-config requires an EDN configuration path" {:category :configuration_error})))
-      (try
-        (let [config (edn/read-string (io/slurp path))]
+      (err/try*
+        (let [config (edn/read-string (fs/slurp path))]
           (when-not (map? config) (throw (ex-info "Expected EDN map" {}))) config)
-        (catch Object e (throw (ex-info (str "Cannot read repair configuration: " (ex-message e))
+        (catch :all e (throw (ex-info (str "Cannot read repair configuration: " (ex-message e))
                                        {:category :configuration_error :path path})))))))
 
 (defn- workflow-hub
@@ -185,7 +191,7 @@
    handler registries come from the hub's request (auto-approve or the
    hub-bound interviewer), the codergen backend and fan-in ranker from args."
   [args & [interactive?]]
-  (let [working-dir (os/cwd)]
+  (let [working-dir (env/cwd)]
     (hub/start! {:interactive_harness (when interactive? (interactive-harness-options args))
                  :conversation_root (when interactive? "attractor_runs/conversations")
                  :session_options (console-session-options args)
@@ -208,7 +214,7 @@
     (try
       (f hub)
       (finally
-        (deref (hub/request! hub {:id "cli-stop" :op :hub/stop}) 10000 nil)))))
+        (wait/deref (hub/request! hub {:id "cli-stop" :op :hub/stop}) 10000 nil)))))
 
 (defn- answer-questions-from-stdin!
   "Hub questions for a CLI-owned run are answered on this process's stdin
@@ -224,9 +230,9 @@
             ;; The hub owns the deadline. A local timeout isn't a textual
             ;; answer, and the question may expire while stdin is being read.
             (when-not (= :timeout value)
-              (try
+              (err/try*
                 (hub-call! hub :question/answer {:question_id (:question_id envelope) :answer answer})
-                (catch Object e
+                (catch :all e
                   (when-not (= :unknown-question (:category (ex-data e)))
                     (throw e))))))
           :inform (println (str "[" (:stage event) "] " (:message event)))
@@ -236,7 +242,7 @@
   "agent <name> --prompt-file <file> [options]"
   [args]
   (let [exit-code
-        (try
+        (err/try*
           (let [[agent-name & options] args]
             (when (or (str/blank? agent-name) (str/starts-with? (str agent-name) "--"))
               (throw (ex-info (str "usage: agent <" (str/join "|" (registry/agent-names)) "> --prompt-file <file>")
@@ -258,19 +264,19 @@
                 (fn [hub]
                   (let [result (pump-events! hub
                                  #(hub-call! hub :agent/run
-                                    (assoc (dissoc opts :agent :on_event) :agent (:agent opts) :prompt (io/slurp path)))
+                                    (assoc (dissoc opts :agent :on_event) :agent (:agent opts) :prompt (fs/slurp path)))
                                  (fn [envelope]
                                    (when (= :agent (:source envelope)) (prn (:event envelope)))))]
                     (when-let [error (:error result)]
                       (throw (ex-info (:message error) (dissoc error :message))))
                     0)))))
-          (catch Object error
+          (catch :all error
             (prn {:source :agent :type :error
                   :error (merge (select-keys (ex-data error) [:stderr :exit_code])
                                 {:category (or (:category (ex-data error)) :agent-error)
                                  :message (ex-message error)})})
             1))]
-    (os/exit exit-code)))
+    (proc/exit exit-code)))
 
 (defn- live-provider-configured?
   "Any registry provider with a key in the environment, or a chat-completions
@@ -336,7 +342,7 @@
       {:model (str (:provider parsed) "/" (:model parsed))})))
 
 (defn- running-work [hub]
-  (let [ask (fn [op] (:value (deref (hub/request! hub {:id (str "console-" (name op)) :op op}) 2000 {})))]
+  (let [ask (fn [op] (:value (wait/deref (hub/request! hub {:id (str "console-" (name op)) :op op}) 2000 {})))]
     (concat (map #(str "session " (:session_id %)) (filter :busy (ask :session/list)))
             (map #(str "run " (:run_id %)) (remove :done (ask :workflow/list)))
             (map #(str (name (or (:agent %) :agent)) " job " (:agent_id %)) (remove :done (ask :agent/list))))))
@@ -345,14 +351,14 @@
   (let [connect? (boolean (some #{"--connect"} args))
         port-text (find-arg-val args "--connect")
         port (when (and connect? (string? port-text) (re-matches #"[0-9]+" port-text))
-               (try (parse-long port-text) (catch Object _ nil)))
+               (err/try* (parse-long port-text) (catch :all _ nil)))
         _ (when (and connect? (not (and (integer? port) (<= 1 port 65535))))
             (throw (ex-info "--connect requires a loopback nREPL port between 1 and 65535"
                             {:category :configuration_error})))
         _ (when (and connect? (some (conj harness-flags "--repair-config") args))
             (throw (ex-info "Harness and repair options belong to the host; configure attractor hub before attaching"
                             {:category :configuration_error})))
-        agent-defaults (cond-> {:working_dir (or (find-arg-val args "--agent-cwd") (os/cwd))}
+        agent-defaults (cond-> {:working_dir (or (find-arg-val args "--agent-cwd") (env/cwd))}
                          (find-arg-val args "--agent-model") (assoc :model (find-arg-val args "--agent-model"))
                          (find-arg-val args "--agent-tools") (assoc :tools (str/split (find-arg-val args "--agent-tools") #","))
                          (find-arg-val args "--agent-permission-mode") (assoc :permission_mode (find-arg-val args "--agent-permission-mode"))
@@ -366,21 +372,21 @@
                                                      (let [[name expansion] (str/split (str value) #"=" 2)]
                                                        (when (and (seq name) (seq expansion)) [name expansion]))))
                                (partition 2 1 args)))
-        console (try
+        console (err/try*
                   (session/open! hub (merge {:agent_defaults agent-defaults
                                     :run_defaults {:auto_approve (boolean (some #{"--auto-approve"} args))}
                                     :aliases aliases}
                                     (when connection (nrepl-client/console-options connection))))
-                  (catch Object e
+                  (catch :all e
                     (when connection (nrepl-client/close! connection))
-                    (when hub (deref (hub/request! hub {:id "console-startup-stop" :op :hub/stop}) 10000 nil))
+                    (when hub (wait/deref (hub/request! hub {:id "console-startup-stop" :op :hub/stop}) 10000 nil))
                     (throw e)))
-        outcome (try
+        outcome (err/try*
                   (if (some #{"--tui"} args)
                     (tui/run! console {})
                     (line/run! console {}))
                   :ok
-                  (catch Object e
+                  (catch :all e
                     (println (str "console failed: " (ex-message e)))
                     :failed)
                   (finally
@@ -392,15 +398,15 @@
       (let [running (running-work hub)]
         (when (seq running)
           (println (str "stopping the in-process hub cancels: " (str/join ", " running))))))
-    (when hub (deref (hub/request! hub {:id "console-stop" :op :hub/stop}) 10000 nil))
-    (os/exit (if (= :ok outcome) 0 1))))
+    (when hub (wait/deref (hub/request! hub {:id "console-stop" :op :hub/stop}) 10000 nil))
+    (proc/exit (if (= :ok outcome) 0 1))))
 
 (defn cmd-hub [args]
   (let [stop? (boolean (some #{"--stop"} args))
         raw (if stop? (find-arg-val args "--stop")
                 (if (some #{"--port"} args) (find-arg-val args "--port") "2137"))
         port (when (and (string? raw) (re-matches #"[0-9]+" raw))
-               (try (parse-long raw) (catch Object _ nil)))
+               (err/try* (parse-long raw) (catch :all _ nil)))
         port-file (find-arg-val args "--port-file")]
     (when-not (and (integer? port) (<= (if stop? 1 0) port 65535)
                   (not (and stop? (some #{"--port" "--port-file"} args)))
@@ -411,37 +417,37 @@
       (do (nrepl-client/stop-host! {:host "127.0.0.1" :port port})
           (println "Hub stop requested"))
       (do
-        (when (and port-file (os/stat port-file))
+        (when (and port-file (fs/stat port-file))
           (throw (ex-info "Port file already exists" {:category :configuration_error :path port-file})))
         (let [h (workflow-hub args true) adapter (atom nil) published (atom nil)]
           (try
             (reset! adapter (nrepl-server/start! h {:port port :allow_stop true}))
             (let [actual (get-in @adapter [:address :port])]
               (when port-file
-                (io/spit port-file (str actual "\n"))
+                (fs/spit port-file (str actual "\n"))
                 (reset! published (str actual "\n")))
               (println (str "nREPL hub listening on 127.0.0.1:" actual))
               (println (str "Attach: attractor console --connect " actual))
               (println (str "Stop: attractor hub --stop " actual))
-              (io/flush *out*))
+              (rio/flush *out*))
             (loop []
               (cond
                 (realized? (:stop_requested @adapter)) nil
                 (realized? (:accept_done @adapter))
                 (throw (ex-info "Hub listener stopped unexpectedly"
                                 {:category :listener-failed :message (:accept_error @(:state @adapter))}))
-                :else (do (core/sleep 25) (recur))))
+                :else (do (scope/sleep 25) (recur))))
             (finally
               (try
                 (when @adapter (nrepl-server/close! @adapter))
                 (finally
                   (try
-                    (let [result (deref (hub/request! h {:id "host-stop" :op :hub/stop}) 10000 ::timeout)]
+                    (let [result (wait/deref (hub/request! h {:id "host-stop" :op :hub/stop}) 10000 ::timeout)]
                       (when-not (= true (get-in result [:value :stopped]))
                         (throw (ex-info "Hub shutdown did not complete" {:category :shutdown-failed :result result}))))
                     (finally
-                      (when (and @published (os/stat port-file) (= @published (io/slurp port-file)))
-                        (os/sh "rm" "-f" "--" port-file)))))))))))))
+                      (when (and @published (fs/stat port-file) (= @published (fs/slurp port-file)))
+                        (proc/sh "rm" "-f" "--" port-file)))))))))))))
 
 (defn print-usage []
   (println "Attractor - Workflow Orchestration Engine for Multi-Stage LLM Pipelines")
@@ -494,13 +500,13 @@
       (do
         (println "Error: Please provide a DOT file to validate.")
         (print-usage)
-        (os/exit 1))
-      (if-not (os/stat dot-file)
+        (proc/exit 1))
+      (if-not (fs/stat dot-file)
         (do
           (println (str "Error: File '" dot-file "' does not exist."))
-          (os/exit 1))
-        (try
-          (let [dot-content (io/slurp dot-file)
+          (proc/exit 1))
+        (err/try*
+          (let [dot-content (fs/slurp dot-file)
                 prepared (pipeline/prepare dot-content
                            {:source-path dot-file
                             :parameters {:flags (:flags params) :file (:file params)}
@@ -518,20 +524,20 @@
                 (doseq [d diags]
                   (println (format-validation-diagnostic d)))
                 (if (seq errors)
-                  (os/exit 1)
-                  (os/exit 0)))))
-          (catch Object e
+                  (proc/exit 1)
+                  (proc/exit 0)))))
+          (catch :all e
             (println (str "Error parsing or validating pipeline: " e))
-            (os/exit 1)))))))
+            (proc/exit 1)))))))
 
 (defn cmd-graph [args]
   (let [dot-file (first args)
         params (parameter-args-or-exit args)]
-    (if (or (str/blank? dot-file) (not (os/stat dot-file)))
+    (if (or (str/blank? dot-file) (not (fs/stat dot-file)))
       (do
         (println "Error: Valid DOT file required.")
-        (os/exit 1))
-      (let [prepared (pipeline/prepare (io/slurp dot-file)
+        (proc/exit 1))
+      (let [prepared (pipeline/prepare (fs/slurp dot-file)
                        {:source-path dot-file
                         :parameters {:flags (:flags params) :file (:file params)}
                         :trust (:trust params)})
@@ -581,10 +587,10 @@
 (defn cmd-run [args]
   (let [dot-file (first args)
         params (parameter-args-or-exit args)]
-    (if (or (str/blank? dot-file) (not (os/stat dot-file)))
+    (if (or (str/blank? dot-file) (not (fs/stat dot-file)))
       (do
         (println "Error: Valid DOT file required.")
-        (os/exit 1))
+        (proc/exit 1))
       (let [auto-approve? (boolean (some #{"--auto-approve"} args))
             custom-root (find-arg-val args "--logs-root")
             logs-root (or custom-root (str "attractor_runs/run_" (System/currentTimeMillis)))
@@ -610,7 +616,7 @@
                          (println (str "✖ Pipeline failed: " (:error ev)))
                          nil))
             outcome (run-through-hub! args :workflow/run
-                      {:dot_source (io/slurp dot-file) :logs_root logs-root
+                      {:dot_source (fs/slurp dot-file) :logs_root logs-root
                        :source_path dot-file :auto_approve auto-approve?
                        :params (:flags params) :params_file (:file params)
                        :trust (:trust params)}
@@ -618,8 +624,8 @@
         (println (str "\nExecution finished with status: " (:status outcome)))
         (println (str "Artifacts and checkpoints saved in: " logs-root))
         (if (= (:status outcome) :success)
-          (os/exit 0)
-          (os/exit 1))))))
+          (proc/exit 0)
+          (proc/exit 1))))))
 
 (defn- resume-forbidden-flags
   "The launch-scoped flags a resume must refuse. The checkpoint's recorded
@@ -643,12 +649,12 @@
         (doseq [flag forbidden]
           (println (str "workflow_configuration_error: option " flag
                         " is not permitted on resume")))
-        (os/exit 1))
+        (proc/exit 1))
 
-      (or (str/blank? cp-path) (not (os/stat cp-path)))
+      (or (str/blank? cp-path) (not (fs/stat cp-path)))
       (do
         (println "Error: Valid --checkpoint path required.")
-        (os/exit 1))
+        (proc/exit 1))
 
       :else
       (let [outcome (run-through-hub! args :workflow/resume
@@ -659,14 +665,14 @@
           (println (format-validation-diagnostic diagnostic)))
         (println (str "Resumed execution finished with status: " (:status outcome)))
         (if (= (:status outcome) :success)
-          (os/exit 0)
-          (os/exit 1))))))
+          (proc/exit 0)
+          (proc/exit 1))))))
 
 (defn- serve-connected [port remote-port]
   (let [connection (nrepl-client/connect! {:host "127.0.0.1" :port remote-port})]
     (try
-      ;; http/serve blocks and does not expose its bound listener address.
-      ;; Announce the configured endpoint without claiming the bind succeeded.
+      ;; The announcement precedes the bind, so it names the configured
+      ;; endpoint without claiming the bind succeeded.
       (println (str "Starting Attractor HTTP adapter on " port ", attached to hub " remote-port))
       (when-let [[_ host port-text] (re-matches #"(.*):([0-9]+)" port)]
         (if (= 0 (parse-long port-text))
@@ -676,8 +682,12 @@
               (println (str "Conversation UI: http://" display-host ":" port-text "/"))
               (println "Conversation UI requires a loopback listener or local tunnel."))
             (println (str "HTTP API: http://" display-host ":" port-text "/pipelines")))))
-      (io/flush *out*)
-      (http/serve (hub-http/make-handler #(nrepl-client/request! connection %)) port)
+      (rio/flush *out*)
+      (let [[_ host port-text] (re-matches #"(.*):([0-9]+)" port)]
+        ;; Blocks until the server stops, as the native http/serve did.
+        (http-server/wait
+          (http-server/start! (hub-http/make-handler #(nrepl-client/request! connection %))
+                              {:host host :port (some-> port-text parse-long)})))
       (finally (nrepl-client/close! connection)))))
 
 (defn cmd-serve [args]
@@ -709,7 +719,7 @@
           (finally
             (try (when @adapter (nrepl-server/close! @adapter))
                  (finally
-                   (let [result (deref (hub/request! h {:id "http-owner-stop" :op :hub/stop}) 10000 ::timeout)]
+                   (let [result (wait/deref (hub/request! h {:id "http-owner-stop" :op :hub/stop}) 10000 ::timeout)]
                      (when-not (= true (get-in result [:value :stopped]))
                        (throw (ex-info "Hub shutdown did not complete" {:category :shutdown-failed :result result}))))))))))))
 
@@ -720,23 +730,23 @@
         targets (concat dirs-to-clean extra-dirs)]
     (println "Cleaning pipeline execution artifacts and logs...")
     (doseq [d targets]
-      (when (os/stat d)
-        (os/sh "rm" "-rf" d)
+      (when (fs/stat d)
+        (proc/sh "rm" "-rf" d)
         (println (str "  ✓ Removed " d "/"))))
-    (when (os/stat ".nrepl-port")
-      (os/sh "rm" "-f" ".nrepl-port")
+    (when (fs/stat ".nrepl-port")
+      (proc/sh "rm" "-f" ".nrepl-port")
       (println "  ✓ Removed .nrepl-port"))
     (println "Cleanup complete.")
-    (os/exit 0)))
+    (proc/exit 0)))
 
 (defn- cli-skills-project-root []
-  (let [top (try
-              (let [result (os/sh "/bin/bash" "-c" "git rev-parse --show-toplevel")]
+  (let [top (err/try*
+              (let [result (proc/sh "/bin/bash" "-c" "git rev-parse --show-toplevel")]
                 (when (= 0 (:exit result))
                   (let [trimmed (str/trim (or (:out result) ""))]
                     (when-not (str/blank? trimmed) trimmed))))
-              (catch Object _ nil))]
-    (skills/project-skills-root top (os/cwd))))
+              (catch :all _ nil))]
+    (skills/project-skills-root top (env/cwd))))
 
 (defn- cli-skills-access []
   (skills/local-file-access))
@@ -747,7 +757,7 @@
     (println (str "  project: " (:project-root roots)))
     (println (str "  user:    " (or (:user-root roots) "(no home configured)")))
     (println (skills/format-roster-table discovered))
-    (os/exit 0)))
+    (proc/exit 0)))
 
 (defn- cmd-skills-approvals [access]
   (let [path (skills/default-approvals-path)
@@ -760,7 +770,7 @@
         (println (str "  " id " -> " (:winning-root approval)))
         (println (str "    project: " (:project-digest approval)))
         (println (str "    user:    " (:user-digest approval)))))
-    (os/exit 0)))
+    (proc/exit 0)))
 
 (defn- cmd-skills-approve [args access]
   (let [id (second args)
@@ -768,54 +778,54 @@
         path (skills/default-approvals-path)]
     (when (str/blank? (or id ""))
       (do (println "Usage: attractor skills approve <skill-id> --winner project|user")
-          (os/exit 1)))
+          (proc/exit 1)))
     (when (nil? path)
       (do (println "Cannot approve: no home directory is configured.")
-          (os/exit 1)))
+          (proc/exit 1)))
     (let [roots {:project-root (cli-skills-project-root)
                  :user-root (skills/user-skills-root)}
-          entry (try
+          entry (err/try*
                   (skills/propose-approval
                     (assoc roots
                            :read-text (:read-text access)
                            :file-exists (:file-exists access))
                     id winner)
-                  (catch Object error
+                  (catch :all error
                     (println (str "Cannot approve: " (ex-message error)))
-                    (os/exit 1)))
+                    (proc/exit 1)))
           approvals (skills/read-approvals
                       (:read-text access) (:file-exists access) path)]
       (skills/write-approvals! path (merge approvals entry))
       (println (str "Approved skill " id " -> " winner))
       (println (str "  project: " (get-in entry [id :project-digest])))
       (println (str "  user:    " (get-in entry [id :user-digest])))
-      (os/exit 0))))
+      (proc/exit 0))))
 
 (defn- read-eval-report! [path]
-  (let [text (try (io/slurp path) (catch Object _ nil))]
+  (let [text (err/try* (fs/slurp path) (catch :all _ nil))]
     (when (nil? text)
       (println (str "Cannot read report file: " path))
-      (os/exit 1))
-    (let [report (try (edn/read-string text)
-                      (catch Object _
+      (proc/exit 1))
+    (let [report (err/try* (edn/read-string text)
+                      (catch :all _
                         (println (str "Report is not EDN: " path))
-                        (os/exit 1)))]
-      (try
+                        (proc/exit 1)))]
+      (err/try*
         (skill-eval/validate-report! report)
-        (catch Object error
+        (catch :all error
           (println (str "Invalid report: " (ex-message error)))
-          (os/exit 1))))))
+          (proc/exit 1))))))
 
 (defn- cmd-skills-eval-report [args]
   (let [path (second args)]
     (when (str/blank? (or path ""))
       (do (println "Usage: attractor skills eval-report <report-file>")
-          (os/exit 1)))
+          (proc/exit 1)))
     (println (skill-eval/format-report-summary (read-eval-report! path)))
-    (os/exit 0)))
+    (proc/exit 0)))
 
 (defn- promote-record-or-exit [report skill-id revision approver statement]
-  (try
+  (err/try*
     (skill-eval/record-promotion
       {:skill-id skill-id
        :revision (or revision (get-in report [:candidate :revision]))
@@ -823,18 +833,18 @@
        :approver approver
        :statement statement
        :timestamp (str (System/currentTimeMillis))})
-    (catch Object error
+    (catch :all error
       (do (println (str "Promotion refused: " (ex-message error)))
-          (os/exit 1)))))
+          (proc/exit 1)))))
 
 (defn- write-promotion-or-exit [record out-path skill-id]
-  (try
-    (do (io/spit out-path (pr-str record))
+  (err/try*
+    (do (fs/spit out-path (pr-str record))
         (println (str "Recorded promotion for " skill-id " in " out-path))
-        (os/exit 0))
-    (catch Object _
+        (proc/exit 0))
+    (catch :all _
       (do (println (str "Cannot write promotion file: " out-path))
-          (os/exit 1)))))
+          (proc/exit 1)))))
 
 (defn- cmd-skills-promote [args]
   (let [report-path (find-arg-val args "--report")
@@ -849,7 +859,7 @@
               (str/blank? (or statement ""))
               (str/blank? (or out-path "")))
       (do (println "Usage: attractor skills promote --report <file> --skill <id> [--revision <rev>] --approver <name> --statement <text> --out <file>")
-          (os/exit 1)))
+          (proc/exit 1)))
     (let [report (read-eval-report! report-path)
           record (promote-record-or-exit report skill-id revision approver statement)]
       (write-promotion-or-exit record out-path skill-id))))
@@ -859,18 +869,18 @@
         path (skills/default-approvals-path)]
     (when (str/blank? (or id ""))
       (do (println "Usage: attractor skills revoke <skill-id>")
-          (os/exit 1)))
+          (proc/exit 1)))
     (when (nil? path)
       (do (println "Cannot revoke: no home directory is configured.")
-          (os/exit 1)))
+          (proc/exit 1)))
     (let [approvals (skills/read-approvals
                       (:read-text access) (:file-exists access) path)]
       (if (contains? approvals id)
         (do (skills/write-approvals! path (skills/revoke-approval approvals id))
             (println (str "Revoked skill approval: " id))
-            (os/exit 0))
+            (proc/exit 0))
         (do (println (str "No approval recorded for skill: " id))
-            (os/exit 1))))))
+            (proc/exit 1))))))
 
 (defn cmd-skills
   "skills: list discoverable skills; `skills approvals` reviews the sticky
@@ -897,17 +907,17 @@
               (if (= "promote" sub)
                 (cmd-skills-promote args)
                 (do (println "Usage: attractor skills [approvals|approve <skill-id> --winner project|user|revoke <skill-id>|eval-report <file>|promote --report <file> --skill <id> --approver <n> --statement <t> --out <file>]")
-                    (os/exit 1))))))))))
+                    (proc/exit 1))))))))))
 
 (defn- cli-mcp-roots []
   (let [access (skills/local-file-access)
-        top (try
-              (let [result (os/sh "/bin/bash" "-c" "git rev-parse --show-toplevel")]
+        top (err/try*
+              (let [result (proc/sh "/bin/bash" "-c" "git rev-parse --show-toplevel")]
                 (when (= 0 (:exit result))
                   (let [trimmed (str/trim (or (:out result) ""))]
                     (when-not (str/blank? trimmed) trimmed))))
-              (catch Object _ nil))]
-    {:project-root (mcp/project-mcp-root top (os/cwd))
+              (catch :all _ nil))]
+    {:project-root (mcp/project-mcp-root top (env/cwd))
      :user-root (mcp/user-mcp-root)
      :read-text (:read-text access)
      :file-exists (:file-exists access)
@@ -917,32 +927,32 @@
   (let [id (second args)]
     (when (str/blank? (or id ""))
       (do (println "Usage: attractor mcp register <id>")
-          (os/exit 1)))
-    (let [found (try (mcp/find-manifest roots id)
-                     (catch Object _
+          (proc/exit 1)))
+    (let [found (err/try* (mcp/find-manifest roots id)
+                     (catch :all _
                        (println (str "MCP manifest invalid for server: " id))
-                       (os/exit 1)))]
+                       (proc/exit 1)))]
       (when (nil? found)
         (do (println (str "Unknown MCP server: " id))
-            (os/exit 1)))
+            (proc/exit 1)))
       (when (= :divergent (:cross-root found))
         (do (println (str "MCP manifest for " id " differs across project and user roots; record an approval before use."))
-            (os/exit 1)))
+            (proc/exit 1)))
       (let [manifest (:manifest found)]
         (when (str/blank? (str (:registration-endpoint manifest)))
           (do (println (str "No registration endpoint declared for server: " id))
-              (os/exit 1)))
-        (let [result (try
+              (proc/exit 1)))
+        (let [result (err/try*
                        (mcp/perform-registration
-                         (or transport http/request)
+                         (or transport rhttp/request)
                          (:registration-endpoint manifest)
                          (or (:registration manifest) {}))
-                       (catch Object error
+                       (catch :all error
                          (println (str "Registration failed: " (ex-message error)))
-                         (os/exit 1)))]
+                         (proc/exit 1)))]
           (println (str "Client ID for " id ": " (:client-id result)))
           (println "Store it as :client-id in user config; keep it out of the repo.")
-          (os/exit 0))))))
+          (proc/exit 0))))))
 
 
 (defn cmd-mcp [args]
@@ -953,35 +963,35 @@
           (println (str "  project: " (:project-root roots)))
           (println (str "  user:    " (or (:user-root roots) "(no home configured)")))
           (println (mcp/format-servers-table (mcp/discover roots)))
-          (os/exit 0))
+          (proc/exit 0))
       (if (= "authorize" sub)
         (let [id (second args)
               found (when-not (str/blank? (or id ""))
-                      (try (mcp/find-manifest roots id)
-                           (catch Object _ :invalid)))]
+                      (err/try* (mcp/find-manifest roots id)
+                           (catch :all _ :invalid)))]
           (if (map? found)
             (if (= :divergent (:cross-root found))
               (do (println (str "MCP manifest for " id " differs across project and user roots; record an approval before use."))
-                  (os/exit 1))
+                  (proc/exit 1))
               (do (println (mcp/authorize-guidance (:manifest found)))
-                  (os/exit 0)))
+                  (proc/exit 0)))
             (do (println (if (= :invalid found)
                            (str "MCP manifest invalid for server: " id)
                            (str "Unknown MCP server: " (or id ""))))
-                (os/exit 1))))
+                (proc/exit 1))))
         (if (= "register" sub)
           (cmd-mcp-register args roots)
           (do (println "Usage: attractor mcp [servers|authorize <id>|register <id>]")
-              (os/exit 1)))))))
+              (proc/exit 1)))))))
 
 (defn cmd-providers
   "providers: show the effective provider registry with each value's source."
   [_]
   (println "Providers (built-ins, then ~/.config/attractor/attractor.edn, then ./attractor.edn or ATTRACTOR_CONFIG):")
-  (doseq [row (try (providers/effective)
-                   (catch Object error
+  (doseq [row (err/try* (providers/effective)
+                   (catch :all error
                      (if (= :configuration (:category (ex-data error)))
-                       (do (println (str "Error: " (ex-message error))) (os/exit 1))
+                       (do (println (str "Error: " (ex-message error))) (proc/exit 1))
                        (throw error))))]
     (println (str "  " (:id row)))
     (println (str "    protocol:        " (name (:protocol row)) "  [" (if (keyword? (:source row)) (name (:source row)) (:source row)) "]"))
@@ -999,7 +1009,7 @@
                     (when (seq (:credential_headers (providers/definition (:id row))))
                       "  + credential_headers"))))
     (println (str "    model_discovery: " (:model_discovery row))))
-  (os/exit 0))
+  (proc/exit 0))
 
 (defn- queryable-providers []
   ;; Providers whose /models endpoint can be asked: discovery allowed and a
@@ -1011,7 +1021,7 @@
              (providers/effective))))
 
 (defn- list-models! [provider base-url api-key]
-  (try
+  (err/try*
     (println (str "Querying models from " provider " (" (llm/resolve-base-url provider base-url) ")..."))
     (let [models (llm/fetch-models provider {:base_url base-url :api_key api-key})]
       (if (seq models)
@@ -1021,7 +1031,7 @@
             (println (str "  • " provider "/" m))))
         (println "No models found or request failed. Check your API key and base URL."))
       0)
-    (catch Object error
+    (catch :all error
       (if (= :configuration (:category (ex-data error)))
         (do (println (str "Error: " (ex-message error))) 1)
         (throw error)))))
@@ -1035,21 +1045,21 @@
         unknown (filter #(and (str/starts-with? % "--") (not (contains? known %))) args)]
     (when (seq unknown)
       (println (str "Error: unknown option " (first unknown) "; expected one of " (str/join ", " (sort known))))
-      (os/exit 2))
+      (proc/exit 2))
     (let [provider (find-arg-val args "--provider")
           base-url (find-arg-val args "--base-url")
           api-key (find-arg-val args "--api-key")]
       (if provider
-        (os/exit (list-models! provider base-url api-key))
+        (proc/exit (list-models! provider base-url api-key))
         (let [ids (queryable-providers)]
           (when (empty? ids)
             (println "No provider can be queried: add a key in attractor.edn or the environment, or pass --provider with --api-key.")
-            (os/exit 1))
+            (proc/exit 1))
           (when (or base-url api-key)
             (println "Error: --base-url and --api-key apply to one provider; pass --provider as well.")
-            (os/exit 2))
+            (proc/exit 2))
           (let [codes (mapv (fn [id] (let [code (list-models! id nil nil)] (println) code)) ids)]
-            (os/exit (if (every? zero? codes) 0 1))))))))
+            (proc/exit (if (every? zero? codes) 0 1))))))))
 
 ;; CLI Entry Point
 (defn -main [& args]
@@ -1080,4 +1090,4 @@
       (do
         (println (str "Unknown command: " cmd))
         (print-usage)
-        (os/exit 1)))))
+        (proc/exit 1)))))

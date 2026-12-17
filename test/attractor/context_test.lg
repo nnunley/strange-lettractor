@@ -5,7 +5,8 @@
             [attractor.context :as context]
             [json :as json]
             [io :as io]
-            [os :as os]))
+            [os :as os]
+            [attractor.rt.error :as err]))
 
 (defn- checkpoint-path [label extension]
   (str (os/temp-dir) "/lettractor-checkpoint-" label "-"
@@ -160,25 +161,25 @@
     (context/clear-artifacts! store)
     (is (empty? (context/list-artifacts store)))
     (is (true?
-          (try
+          (err/try*
             (do (context/retrieve-artifact store "missing") false)
-            (catch Object _ true))))
+            (catch :all _ true))))
     (is (true?
-          (try
+          (err/try*
             (do (context/store-artifact! store "../escape" "bad" large)
                 false)
-            (catch Object _ true))))))
+            (catch :all _ true))))))
 
 (deftest test-artifact-store-rejects-values-that-cannot-round-trip-through-edn
   (let [root (str (os/temp-dir) "/lettractor-artifacts-" (random-uuid))
         store (context/make-artifact-store root)
         unsupported (vec (repeat 10000 (fn [] nil)))]
     (is (true?
-          (try
+          (err/try*
             (do (context/store-artifact! store "unsupported" "Unsupported"
                                          unsupported)
                 false)
-            (catch Object _ true))))
+            (catch :all _ true))))
     (is (false? (context/has-artifact? store "unsupported")))))
 
 (deftest test-artifact-removal-keeps-registration-when-file-deletion-fails
@@ -191,9 +192,9 @@
     (io/mkdir path)
     (io/spit (str path "/blocker") "keep directory non-empty")
     (is (true?
-          (try
+          (err/try*
             (do (context/remove-artifact! store "delete-failure") false)
-            (catch Object _ true))))
+            (catch :all _ true))))
     (is (true? (context/has-artifact? store "delete-failure")))))
 
 (deftest test-artifact-clear-keeps-only-file-backed-registrations-that-still-exist
@@ -207,8 +208,8 @@
     (io/mkdir blocked-path)
     (io/spit (str blocked-path "/blocker") "keep directory non-empty")
     (is (true?
-          (try
+          (err/try*
             (do (context/clear-artifacts! store) false)
-            (catch Object _ true))))
+            (catch :all _ true))))
     (doseq [info (context/list-artifacts store)]
       (is (some? (os/stat (str root "/artifacts/" (:id info) ".edn")))))))

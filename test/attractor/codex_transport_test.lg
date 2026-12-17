@@ -2,7 +2,8 @@
   (:require [clojure.test :refer [deftest is]]
             [clojure.core :as core]
             [os :as os] [io :as io]
-            [attractor.codex.transport :as transport]))
+            [attractor.codex.transport :as transport]
+            [attractor.rt.error :as err]))
 
 (defn fixture-command [mode]
   [(let [configured (os/getenv "LG_EXECUTABLE")]
@@ -17,8 +18,8 @@
 (deftest replies-arrive-before-stdin-closes-and-child-is-reaped
   ;; Resolve inside the test so the initial RED is an assertion about the
   ;; missing feature, and does not prevent discovery of unrelated tests.
-  (let [load-error (try (require 'attractor.codex.transport) nil
-                       (catch Object e (str e)))]
+  (let [load-error (err/try* (require 'attractor.codex.transport) nil
+                       (catch :all e (str e)))]
     (is (nil? load-error) (str "Transport implementation must load: " load-error))
     (when (nil? load-error)
       (let [open! (ns-resolve 'attractor.codex.transport 'open!)
@@ -28,7 +29,7 @@
             messages (atom []) failures (atom []) pid (atom nil)
             first-reply (promise) second-reply (promise)
             closed (promise)
-            child (try (open! {:command (fixture-command "normal")
+            child (err/try* (open! {:command (fixture-command "normal")
                           :max-frame-bytes 1048576 :shutdown-ms 2000
                           :on-message
                           (fn [message]
@@ -39,7 +40,7 @@
                               (= 1 (get message "id")) (deliver first-reply message)
                               (= 2 (get message "id")) (deliver second-reply message)))
                           :on-failure #(swap! failures conj %)})
-                       (catch Object e
+                       (catch :all e
                          (core/scope-close! scope 2000)
                          (throw e)))]
         (try
@@ -62,8 +63,8 @@
           (is (process-alive? @pid) "Fixture is independently alive before close!")
           (finally
             ;; Native supervision owns the close worker; every wait is bounded.
-            (core/future (try (deliver closed (close! child))
-                              (catch Object e (deliver closed {:error (str e)}))))
+            (core/future (err/try* (deliver closed (close! child))
+                              (catch :all e (deliver closed {:error (str e)}))))
             (let [result (deref closed 3000 ::timeout)]
               (is (= true (:closed? result)))
               (is (= true (:reaped? result)))
@@ -106,7 +107,7 @@
           (is (true? (await-count failures 1 4000)) mode)
           (is (= kind (:kind (ex-data (first @failures)))) (str mode " " (pr-str (ex-data (first @failures)))))
           (is (failed? t) mode)
-          (is (thrown? Object (send! t {"id" 2 "method" "fixture/echo"})) "send after failure throws")
+          (is (err/thrown-any? (send! t {"id" 2 "method" "fixture/echo"})) "send after failure throws")
           (is (= 1 (count @failures)) "reported once"))))))
 
 (deftest child-that-ignores-eof-is-terminated-by-close
@@ -130,8 +131,8 @@
     (with-redefs [os/sh (fn [& args] (swap! calls conj args) {:exit 0 :out "/fake"})
                   io/open (fn [& _] {})]
       (is (= :invalid-limit
-             (try (transport/open! {:command ["/bin/cat"] :max-frame-bytes 0}) nil
-                  (catch Object e (:kind (ex-data e)))))))
+             (err/try* (transport/open! {:command ["/bin/cat"] :max-frame-bytes 0}) nil
+                  (catch :all e (:kind (ex-data e)))))))
     (is (empty? @calls))))
 
 (deftest failed-fifo-acquisition-removes-files-and-joins-the-child
@@ -151,8 +152,8 @@
                                (throw (ex-info "fixture FIFO open failure" {:category :fixture-open})))
                              (real-open path mode)))]
       (is (= :fixture-open
-             (try (transport/open! {:command ["/bin/cat"]}) nil
-                  (catch Object e (:category (ex-data e)))))))
+             (err/try* (transport/open! {:command ["/bin/cat"]}) nil
+                  (catch :all e (:category (ex-data e)))))))
     (try
       (is (some? @child-pid))
       (is (not (process-alive? @child-pid)))
@@ -174,6 +175,6 @@
                    :decoder nil :on-message (fn [_] nil)
                    :on-failure (fn [e] (deliver reported e))
                    :failed (atom nil) :closing (atom false) :eof (atom false)}]
-    (try (@#'transport/reader-loop! transport) (catch Object _ nil))
+    (err/try* (@#'transport/reader-loop! transport) (catch :all _ nil))
     (is (some? (deref reported 1000 nil)) "open failure reached on-failure")
     (is (some? @(:failed transport)))))

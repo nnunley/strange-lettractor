@@ -14,7 +14,8 @@
             [attractor.stylesheet :as stylesheet]
             [attractor.transforms :as transforms]
             [attractor.validation :as validation]
-            [attractor.workflow :as workflow]))
+            [attractor.workflow :as workflow]
+            [attractor.rt.error :as err]))
 
 (deftest subgraph-label-derivation-is-order-independent
   (let [graph
@@ -228,9 +229,9 @@
                               :severity :info
                               :message "keep info"}])]
             expected (validation/validate validation-graph custom-rules)
-            error (try
+            error (err/try*
                     (do (validation/validate-or-raise validation-graph custom-rules) nil)
-                    (catch Object caught caught))]
+                    (catch :all caught caught))]
         (is (= :validation_error (:category (ex-data error))))
         (is (= expected (:diagnostics (ex-data error))))
         (is (= [:warning :info]
@@ -391,7 +392,7 @@
                 (swap! handler-calls inc)
                 {:status :success}))
           attempt
-          (try
+          (err/try*
             (pipeline/prepare
               lifecycle-dot
               {:custom-transforms [invalid-transform]
@@ -400,7 +401,7 @@
                :context ctx
                :logs-root logs
                :on-event #(swap! events conj %)})
-            (catch Object caught {:thrown caught}))]
+            (catch :all caught {:thrown caught}))]
       (is (not (contains? attempt :thrown)))
       (is (= expected-graph (:graph attempt)))
       (is (= expected-diagnostics (:diagnostics attempt)))
@@ -531,7 +532,7 @@
               (fn [_ _ _ _]
                 (swap! handler-calls inc)
                 {:status :success}))
-          error (try
+          error (err/try*
                   (do
                     (pipeline/run
                       lifecycle-dot
@@ -543,7 +544,7 @@
                        :on-prepared #(swap! handoffs conj %)
                        :on-event #(swap! events conj %)})
                     nil)
-                  (catch Object caught caught))
+                  (catch :all caught caught))
           diagnostics (:diagnostics (ex-data error))]
       (is (= :validation_error (:category (ex-data error))))
       (is (= [:error :warning :info :error]
