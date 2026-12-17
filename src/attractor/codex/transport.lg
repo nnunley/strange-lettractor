@@ -11,7 +11,9 @@
             [attractor.codex.framing :as framing]
             [attractor.rt.error :as err]
             [attractor.rt.fs :as fs]
-            [attractor.rt.io :as rio]))
+            [attractor.rt.io :as rio]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.wait :as wait]))
 
 (def ^:private max-stderr-bytes 65536)
 (defn- fail! [kind message & [data]]
@@ -57,7 +59,7 @@
                                 :kind :child-exited
                                 :exit_code (err/try* (some-> (read-file-trim exit-file) parse-long)
                                                 (catch :all _ nil))})))
-                (do (core/sleep 5) (recur)))))))
+                (do (scope/sleep 5) (recur)))))))
       (catch :all e (report-failure! transport e))
       (finally (when @reader (rio/close! @reader))))))
 
@@ -89,12 +91,12 @@
         (let [script (str (str/join " " (map quote-arg command))
                           " < " (quote-arg in) " > " (quote-arg stdout) " 2> " (quote-arg stderr)
                           " & echo $! > " (quote-arg pid-file) "; wait $!; echo $? > " (quote-arg exit-file))]
-          (swap! resources assoc :shell (core/future (proc/sh "/bin/sh" "-c" script))))
+          (swap! resources assoc :shell (scope/future (proc/sh "/bin/sh" "-c" script))))
         ;; The FIFO rendezvous may fail after the shell has acquired a child.
         ;; Keep every acquired resource available to the failure cleanup.
         (swap! resources assoc :stdin (rio/open in :write))
         (let [transport @resources]
-          (assoc transport :reader (core/future (reader-loop! transport))))
+          (assoc transport :reader (scope/future (reader-loop! transport))))
         (catch :all error
           (err/try* (close! (assoc @resources :shutdown-ms 0)) (catch :all _ nil))
           (throw error))))))
@@ -119,7 +121,7 @@
       (cond
         (fs/stat (:exit-file transport)) true
         (> (System/currentTimeMillis) deadline) false
-        :else (do (core/sleep 10) (recur))))))
+        :else (do (scope/sleep 10) (recur))))))
 
 (defn- numeric-pid? [value]
   (and (some? value) (boolean (re-matches #"[0-9]+" (str value)))))
@@ -155,7 +157,7 @@
                               (when (and (:shell transport)
                                          (not (realized? (:shell transport)))
                                          (< (System/currentTimeMillis) deadline))
-                                (core/sleep 5)
+                                (scope/sleep 5)
                                 (recur)))))
               exited (or (await-exit transport ms)
                          (do (kill-tree! child-pid "TERM")
@@ -164,8 +166,8 @@
                          (do (kill-tree! child-pid "KILL")
                              (when child-pid (proc/sh "/bin/kill" "-KILL" (str child-pid)))
                              (await-exit transport ms)))
-              _ (when-let [shell (:shell transport)] (deref shell (+ ms 1000) nil))
-              _ (when-let [reader (:reader transport)] (deref reader (+ ms 1000) nil))
+              _ (when-let [shell (:shell transport)] (wait/deref shell (+ ms 1000) nil))
+              _ (when-let [reader (:reader transport)] (wait/deref reader (+ ms 1000) nil))
               exit-code (some-> (read-file-trim (:exit-file transport)) parse-long)
               result {:closed? true :reaped? (boolean exited) :exit_code exit-code}]
           (proc/sh "/bin/rm" "-rf" "--" (:dir transport))

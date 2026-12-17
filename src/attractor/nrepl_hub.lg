@@ -1,5 +1,5 @@
 (ns attractor.nrepl-hub
-  (:require [clojure.edn :as edn] [attractor.hub :as hub] [attractor.rt.error :as err]))
+  (:require [clojure.edn :as edn] [attractor.hub :as hub] [attractor.rt.error :as err] [attractor.rt.wait :as wait]))
 
 (def ^:private operations
   #{:eval/submit :eval/result
@@ -52,7 +52,7 @@
               _ (when-not (contains? operations (:op request)) (fail! :unknown-operation))
               reply (if (= :events/since (:op request))
                       {:id id :value (hub/events-since h (:client_id request) (:cursor request))}
-                      (deref (hub/request! h request) 5000
+                      (wait/deref (hub/request! h request) 5000
                              {:id id :error {:category :request-timeout
                                             :message "Request may still complete; do not blindly retry mutations"}}))
               reply (wire-reply (:op request) reply)]

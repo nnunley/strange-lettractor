@@ -1,4 +1,4 @@
-(ns attractor.operation-owner (:require [clojure.core :as core] [async :as async] [attractor.rt.error :as err]))
+(ns attractor.operation-owner (:require [clojure.core :as core] [attractor.rt.wait :as wait] [attractor.rt.error :as err] [attractor.rt.scope :as scope]))
 
 (def ^:dynamic *current-owner* nil)
 (defn- closed-error [] (ex-info "operation is closed" {:category :operation-closed}))
@@ -8,10 +8,11 @@
   (ex-info "operation scope was cancelled" {:category :operation-cancelled}))
 (defn- checked [o]
   ;; Runs only on the coordinator, whose execution context carries the owned
-  ;; child scope (or, between attempts, the parent). Blocking natives return
-  ;; early and silently when that scope is cancelled, so cancellation of the
-  ;; parent must be observed explicitly or an idle coordinator would spin.
-  (if (core/scope-cancelled?)
+  ;; child scope (or, between attempts, the parent). Blocking waits stop early
+  ;; when that scope is cancelled: sleep and channel takes throw Cancelled, and
+  ;; alts! returns nil at once. Cancellation of the parent must be observed
+  ;; explicitly or an idle coordinator would spin on alts!.
+  (if (scope/cancelled?)
     (cancelled-error)
     (err/try* ((:check! o)) nil (catch :all e e))))
 (defn- unwrap [r] (if (contains? r :err) (throw (:err r)) (:ok r)))
@@ -24,7 +25,7 @@
       (let [err (err/try* (binding [*current-owner* (:identity o)] ((:cleanup! o)))
                      nil (catch :all e e))
             join-err (when scope
-                       (err/try* (core/scope-close! scope 0) nil (catch :all e e)))]
+                       (err/try* (scope/close! scope 0) nil (catch :all e e)))]
         (or err join-err)))))
 
 (defn- terminal! [o primary]
@@ -46,9 +47,9 @@
           (first (:queue s)) (recur))))))
 
 (defn- run-job! [o cmd]
-  (when-not @(:scope o) (reset! (:scope o) (core/scope-open)))
+  (when-not @(:scope o) (reset! (:scope o) (scope/open)))
   (let [result (promise)]
-    (core/future
+    (scope/future
       (deliver result (err/try* {:ok ((:fn cmd))} (catch :all e {:err e}))))
     (loop []
       (let [control (checked o)]
@@ -67,11 +68,11 @@
               (if (and (:close? @(:state o)) (contains? r :err))
                 (terminal! o nil)
                 (deliver (:reply cmd) r))))
-          :else (do (core/sleep 1) (recur)))))))
+          :else (do (scope/sleep 1) (recur)))))))
 
 (defn- coordinator! [o]
   (err/try*
-    (reset! (:scope o) (core/scope-open))
+    (reset! (:scope o) (scope/open))
     (loop []
       (when (= :running (:status @(:state o)))
         (let [err (checked o)]
@@ -87,7 +88,7 @@
                            (deliver (:reply cmd) (if err {:err err} {:ok nil}))))
               ;; Idle between demanded jobs: wake immediately on submission,
               ;; otherwise re-check control every few milliseconds.
-              (async/alts! [(:wake o) (async/timeout 5)]))))
+              (wait/alts! [(:wake o) (wait/timeout 5)]))))
         (recur)))
     (catch :all e (terminal! o e))))
 
@@ -96,9 +97,9 @@
    Only the coordinator opens/closes child scopes; successful jobs retain them."
   [opts]
   (let [o {:identity (atom nil) :state (atom {:status :running :queue [] :close? false})
-           :scope (atom nil) :done (promise) :wake (async/chan 1)
+           :scope (atom nil) :done (promise) :wake (wait/chan 1)
            :check! (:check! opts) :cleanup! (:cleanup! opts)}]
-    (core/future (coordinator! o))
+    (scope/future (coordinator! o))
     o))
 
 (defn- submit! [o type f]
@@ -107,13 +108,13 @@
         ;; The job runs under the coordinator's scope but with the caller's
         ;; dynamic bindings, plus the owner identity so owned callbacks that
         ;; close the operation never wait on themselves.
-        job (when f (binding [*current-owner* (:identity o)] (bound-fn* f)))]
+        job (when f (binding [*current-owner* (:identity o)] (scope/bound-fn* f)))]
     (loop []
       (let [s @(:state o)]
         (if (= :running (:status s))
           (if (compare-and-set! (:state o) s
                                 (update s :queue conj {:type type :fn job :reply reply}))
-            (async/offer! (:wake o) true)
+            (wait/offer! (:wake o) true)
             (recur))
           nil)))
     (loop []
@@ -125,7 +126,7 @@
           (if (= :invoke type) (throw (or (:err r) (closed-error))) (unwrap r)))
         ;; Timed deref blocks even when this caller's own scope is cancelled;
         ;; sleep would return immediately and spin during a long drain.
-        :else (do (deref reply 1 nil) (recur))))))
+        :else (do (wait/deref reply 1 nil) (recur))))))
 
 (defn invoke!
   "Serialize demanded work. Failed jobs drain the attempt before throwing;
@@ -142,6 +143,6 @@
    return to let the coordinator join them, so they only request closure."
   [o]
   (swap! (:state o) assoc :close? true)
-  (async/offer! (:wake o) true)
+  (wait/offer! (:wake o) true)
   (when-not (owned? o) (unwrap @(:done o))))
 (defn closed? [o] (= :closed (:status @(:state o))))

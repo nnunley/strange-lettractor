@@ -5,7 +5,8 @@
             [attractor.ids :as ids] [attractor.llm :as llm]
             [attractor.harness :as harness] [attractor.operation-owner :as owner]
             [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [attractor.rt.json :as rjson]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn sanitize-incident
   "Only diagnostic metadata crosses into repair persistence and model prompts.
@@ -216,7 +217,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
             (when (compare-and-set! (:state r) state (assoc state :queue (vec (rest (:queue state))) :active id))
               (if (map? id) (activate-record! r (:activate id)) (process! r id))
               (swap! (:state r) assoc :active nil))
-            (core/sleep 10)))
+            (scope/sleep 10)))
         (recur)))
     (catch :all e
       (swap! (:state r) assoc :error (ex-message e))
@@ -260,7 +261,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
                              :queue [] :cancelled #{} :active nil :dropped 0})}]
         ;; Rewrite legacy raw incidents before they can be inspected or reused.
         (when stored (persist! r))
-        (core/future (coordinator! r)) r)
+        (scope/future (coordinator! r)) r)
       (catch :all e (proc/sh "rmdir" lock-path) (throw e)))))
 
 (defn request-activation! [r id]

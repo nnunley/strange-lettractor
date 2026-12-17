@@ -5,7 +5,8 @@
             [attractor.rt.text :as text]
             [attractor.rt.env :as env]
             [attractor.rt.fs :as fs]
-            [attractor.rt.io :as rio]))
+            [attractor.rt.io :as rio]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
@@ -121,7 +122,7 @@
             deadline (+ (System/currentTimeMillis) (:timeout_ms opts))]
         (reset! reader (rio/open stdout :read))
         (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
-        (future (err/try* (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
+        (scope/future (err/try* (deliver completion {:value ((:exec_command_stdin environment) command (:timeout_ms opts) nil nil (:prompt opts))})
                      (catch :all e (deliver completion {:error e}))))
         (reset! started true)
         (loop [pending empty-pending total 0]
@@ -157,7 +158,7 @@
                 (when-not @terminal (fail! :claude-protocol "Claude exited without a terminal result"))
                 (emit! :completed @terminal nil)
                 {:job_id job-id :session_id @session-id :text (get @terminal "result") :result @terminal :exit_code 0})
-              (do (core/sleep 10) (recur pending total)))))))
+              (do (scope/sleep 10) (recur pending total)))))))
       (finally
         ;; cleanup signals the owned process group. The explicit completion join
         ;; also covers the short window before execution registers its command.

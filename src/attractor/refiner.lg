@@ -8,7 +8,8 @@
             [attractor.operation-owner :as owner]
             [clojure.string :as str]
             [attractor.rt.json :as rjson]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (def refiner-system-prompt
   "You are Attractor's Continual Harness refinement engine.
@@ -222,7 +223,7 @@ Return ONLY a valid JSON object with this exact schema:
 
 (defn- lifecycle [session f]
   (let [lock (:lifecycle_lock @session)]
-    (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur)))
+    (loop [] (when-not (compare-and-set! lock false true) (scope/sleep 1) (recur)))
     (try (f) (finally (reset! lock false)))))
 
 (defn apply-pending-locked!
@@ -269,7 +270,7 @@ Return ONLY a valid JSON object with this exact schema:
                 (throw e)))))
         operation (:operation captured)]
     (err/try*
-    (core/future
+    (scope/future
       (let [outcome
             (err/try*
               (let [planned

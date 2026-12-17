@@ -22,7 +22,9 @@
             [clojure.string :as str]
             [http :as http]
             [attractor.rt.json :as rjson]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 (def default-timeout-ms 10000)
 (def modern-protocol-version "2026-07-28")
@@ -101,7 +103,7 @@
         pending-key (str request-id)
         waiting ::stdio-waiting]
     (loop []
-      (let [value (deref box 50 waiting)]
+      (let [value (wait/deref box 50 waiting)]
         (cond (not= value waiting)
               (if (and (map? value) (:transport-failed value))
                 (fail! :mcp-unavailable {:reason (:reason value)})
@@ -179,7 +181,7 @@
         (loop [pid (read-pid)]
           (if (or (some? pid) (>= (System/currentTimeMillis) deadline))
             pid
-            (do (core/sleep 25)
+            (do (scope/sleep 25)
                 (recur (read-pid)))))))))
 
 (defn- header-value [headers name]

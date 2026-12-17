@@ -9,7 +9,9 @@
             [term :as term] [tiny-tui.screen :as screen]
             [tiny-tui.core :as tui] [tiny-tui.input :as tinput]
             [tiny-tui.layout :as layout] [tiny-tui.style :as style] [tiny-tui.key :as key]
-            [attractor.console.session :as session]))
+            [attractor.console.session :as session]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 (def ^:private max-transcript 2000)
 
@@ -104,14 +106,14 @@
   "Return a read-key-fn: a keystroke from the reader future when one is
    pending, otherwise a ::tick after poll-ms so hub events keep flowing."
   [read-key poll-ms]
-  (let [keys (async/chan)]
-    (core/future
+  (let [keys (wait/chan)]
+    (scope/future
       (loop []
         (let [k (read-key)]
           (async/>!! keys (if (nil? k) ::eof k))
           (when-not (nil? k) (recur)))))
     (fn []
-      (let [[value _] (async/alts! [keys (async/timeout poll-ms)])]
+      (let [[value _] (wait/alts! [keys (wait/timeout poll-ms)])]
         (cond
           (nil? value) ::tick
           (= value ::eof) nil

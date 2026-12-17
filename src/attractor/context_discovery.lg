@@ -4,7 +4,8 @@
             [http :as http]
             [attractor.rt.json :as rjson]
             [attractor.rt.io :as rio]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn valid-window? [n]
   (and (integer? n) (pos? n) (<= n Long/MAX_VALUE)))
@@ -36,11 +37,11 @@
         deadline (+ (System/currentTimeMillis) timeout-ms)]
     (if (aborted?)
       {:status :unavailable :reason :abort}
-      (let [scope (core/scope-open)
+      (let [scope (scope/open)
             result (promise)
             outcome
             (err/try*
-              (core/future
+              (scope/future
                 (err/try*
                   (deliver result {:ok (f)})
                   (catch :all _ (deliver result {:error true}))))
@@ -51,11 +52,11 @@
                   (realized? result)
                   (let [value @result]
                     (if (:error value) {:status :unavailable :reason :error} (:ok value)))
-                  :else (do (core/sleep 1) (recur))))
+                  :else (do (scope/sleep 1) (recur))))
               (catch :all _ {:status :unavailable :reason :error})
-              (finally (core/scope-close! scope 1000)))]
+              (finally (scope/close! scope 1000)))]
         ;; An uncooperative callback must not be mistaken for joined cleanup.
-        (when (pos? (core/scope-live scope))
+        (when (pos? (scope/live scope))
           (throw (ex-info "context-discovery worker did not join within the cleanup budget"
                           {:category :context-discovery-unjoined})))
         outcome))))

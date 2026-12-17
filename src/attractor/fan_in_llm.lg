@@ -4,7 +4,8 @@
             [attractor.rt.math :as rmath]
             [attractor.llm :as llm]
             [attractor.providers :as providers]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (def selection-schema
   {:type "object"
@@ -72,7 +73,7 @@
 
 (defn- invoke-scoped [operation cancelled?]
   (let [stop (atom false)
-        scope (core/scope-open)
+        scope (scope/open)
         primary (atom nil)
         signal {:aborted? (fn [] (or @stop (cancelled?)))}]
     (err/try*
@@ -83,7 +84,7 @@
       (finally
         (reset! stop true)
         (err/try*
-          (core/scope-close! scope 0)
+          (scope/close! scope 0)
           (catch :all cleanup-error
             (when (nil? @primary)
               (throw cleanup-error))))))))

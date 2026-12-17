@@ -31,7 +31,9 @@
             [clojure.edn :as edn]
             [attractor.rt.error :as err]
             [attractor.rt.fs :as fs]
-            [attractor.rt.env :as env]))
+            [attractor.rt.env :as env]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 (defn- find-arg-val [args flag]
   (loop [rem args]
@@ -130,7 +132,7 @@
 (defn- hub-call!
   "Submit one hub request from the CLI and unwrap its reply."
   [hub op fields]
-  (let [reply (deref (hub/request! hub (merge {:id (ids/uuid-text) :op op} fields))
+  (let [reply (wait/deref (hub/request! hub (merge {:id (ids/uuid-text) :op op} fields))
                      30000 {:error {:category :request-timeout :message (str (name op) " timed out")}})]
     (if-let [error (:error reply)]
       (throw (ex-info (or (:message error) (str (name op) " failed"))
@@ -151,7 +153,7 @@
             (cond
               final? (deref completion)
               (realized? completion) (recur next-cursor true)
-              :else (do (core/sleep 20) (recur next-cursor false))))))
+              :else (do (scope/sleep 20) (recur next-cursor false))))))
       (finally
         (err/try* (hub-call! hub :client/detach {:client_id (:client_id client)})
              (catch :all _ nil))))))
@@ -211,7 +213,7 @@
     (try
       (f hub)
       (finally
-        (deref (hub/request! hub {:id "cli-stop" :op :hub/stop}) 10000 nil)))))
+        (wait/deref (hub/request! hub {:id "cli-stop" :op :hub/stop}) 10000 nil)))))
 
 (defn- answer-questions-from-stdin!
   "Hub questions for a CLI-owned run are answered on this process's stdin
@@ -339,7 +341,7 @@
       {:model (str (:provider parsed) "/" (:model parsed))})))
 
 (defn- running-work [hub]
-  (let [ask (fn [op] (:value (deref (hub/request! hub {:id (str "console-" (name op)) :op op}) 2000 {})))]
+  (let [ask (fn [op] (:value (wait/deref (hub/request! hub {:id (str "console-" (name op)) :op op}) 2000 {})))]
     (concat (map #(str "session " (:session_id %)) (filter :busy (ask :session/list)))
             (map #(str "run " (:run_id %)) (remove :done (ask :workflow/list)))
             (map #(str (name (or (:agent %) :agent)) " job " (:agent_id %)) (remove :done (ask :agent/list))))))
@@ -376,7 +378,7 @@
                                     (when connection (nrepl-client/console-options connection))))
                   (catch :all e
                     (when connection (nrepl-client/close! connection))
-                    (when hub (deref (hub/request! hub {:id "console-startup-stop" :op :hub/stop}) 10000 nil))
+                    (when hub (wait/deref (hub/request! hub {:id "console-startup-stop" :op :hub/stop}) 10000 nil))
                     (throw e)))
         outcome (err/try*
                   (if (some #{"--tui"} args)
@@ -395,7 +397,7 @@
       (let [running (running-work hub)]
         (when (seq running)
           (println (str "stopping the in-process hub cancels: " (str/join ", " running))))))
-    (when hub (deref (hub/request! hub {:id "console-stop" :op :hub/stop}) 10000 nil))
+    (when hub (wait/deref (hub/request! hub {:id "console-stop" :op :hub/stop}) 10000 nil))
     (proc/exit (if (= :ok outcome) 0 1))))
 
 (defn cmd-hub [args]
@@ -433,13 +435,13 @@
                 (realized? (:accept_done @adapter))
                 (throw (ex-info "Hub listener stopped unexpectedly"
                                 {:category :listener-failed :message (:accept_error @(:state @adapter))}))
-                :else (do (core/sleep 25) (recur))))
+                :else (do (scope/sleep 25) (recur))))
             (finally
               (try
                 (when @adapter (nrepl-server/close! @adapter))
                 (finally
                   (try
-                    (let [result (deref (hub/request! h {:id "host-stop" :op :hub/stop}) 10000 ::timeout)]
+                    (let [result (wait/deref (hub/request! h {:id "host-stop" :op :hub/stop}) 10000 ::timeout)]
                       (when-not (= true (get-in result [:value :stopped]))
                         (throw (ex-info "Hub shutdown did not complete" {:category :shutdown-failed :result result}))))
                     (finally
@@ -712,7 +714,7 @@
           (finally
             (try (when @adapter (nrepl-server/close! @adapter))
                  (finally
-                   (let [result (deref (hub/request! h {:id "http-owner-stop" :op :hub/stop}) 10000 ::timeout)]
+                   (let [result (wait/deref (hub/request! h {:id "http-owner-stop" :op :hub/stop}) 10000 ::timeout)]
                      (when-not (= true (get-in result [:value :stopped]))
                        (throw (ex-info "Hub shutdown did not complete" {:category :shutdown-failed :result result}))))))))))))
 

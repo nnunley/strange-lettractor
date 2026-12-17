@@ -4,7 +4,8 @@
   (:require [clojure.string :as str] [attractor.rt.fs :as fs] [os :as os] [attractor.rt.json :as rjson]
             [attractor.agent :as agent] [attractor.execution :as execution]
             [attractor.profiles :as profiles] [attractor.llm :as llm]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [message data] (throw (ex-info message data)))
 (defn- quote-sh [s] (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
@@ -12,12 +13,12 @@
   (when (cancelled?) (fail! "Repair cancelled" {:category :cancelled}))
   (when (>= (System/currentTimeMillis) deadline) (fail! "Repair deadline exceeded" {:category :timeout})))
 (defn- watchdog [deadline cancelled? stop! done]
-  (future
+  (scope/future
     (loop []
       (when-not @done
         (if (or (cancelled?) (>= (System/currentTimeMillis) deadline))
           (err/try* (stop!) (catch :all _ nil))
-          (do (clojure.core/sleep 50) (recur)))))))
+          (do (scope/sleep 50) (recur)))))))
 (defn- command! [env command deadline cancelled?]
   (check! deadline cancelled?)
   (let [result ((:exec_command env) command (max 1 (- deadline (System/currentTimeMillis))) nil nil)]

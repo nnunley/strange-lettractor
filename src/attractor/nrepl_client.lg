@@ -1,7 +1,8 @@
 (ns attractor.nrepl-client
   (:require [net :as net] [bencode :as bencode] [clojure.edn :as edn]
             [attractor.ids :as ids]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category})))
 (defn connect!
@@ -40,7 +41,7 @@
     (when-not (and (map? request) (string? id)) (fail! :invalid-request "Expected a request map and string ID"))
     (loop []
       (when @(:closed client) (fail! :connection-closed "nREPL connection is closed"))
-      (when-not (compare-and-set! (:lock client) false true) (sleep 1) (recur)))
+      (when-not (compare-and-set! (:lock client) false true) (scope/sleep 1) (recur)))
     (err/try*
       (when @(:closed client) (fail! :connection-closed "nREPL connection is closed"))
       (bencode/write! (:connection client) {"id" id "op" "attractor/request" "payload" (pr-str (dissoc request :id))})

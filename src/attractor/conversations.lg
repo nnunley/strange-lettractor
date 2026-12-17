@@ -4,7 +4,8 @@
   (:require [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [attractor.ids :as ids]
             [attractor.rt.fs :as fs] [attractor.rt.proc :as proc]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn- fail! [message category] (throw (ex-info message {:category category})))
 (defn- read-snapshot [text]
@@ -64,7 +65,7 @@
     (serializable! snapshot)))
 
 (defn- locked [store f]
-  (loop [] (when-not (compare-and-set! (:lock store) false true) (core/sleep 1) (recur)))
+  (loop [] (when-not (compare-and-set! (:lock store) false true) (scope/sleep 1) (recur)))
   (try (f) (finally (reset! (:lock store) false))))
 
 (defn- unique-threads! [store snapshot]

@@ -10,7 +10,9 @@
             [attractor.web-interviewer :as web-interviewer]
             [attractor.workflow :as workflow-lib]
             [http :as http]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 ;; In-memory pipeline registry: id -> pipeline state map
 (def active-pipelines (atom {}))
@@ -105,7 +107,7 @@
 
                     :registering
                     (let [observed
-                          (deref prepared-signal preparation-timeout-ms
+                          (wait/deref prepared-signal preparation-timeout-ms
                                  :attractor.server/registration-timeout)]
                       (if (= observed :attractor.server/registration-timeout)
                         (if (= :registered @preparation-phase)
@@ -160,7 +162,7 @@
                                       {:category :preparation_abandoned})))))))]
 
         ;; Run in background future
-        (core/future
+        (scope/future
           (err/try*
             (let [outcome (pipeline/run dot-source
                                         {:context ctx
@@ -190,7 +192,7 @@
 
         (let [timeout-error (ex-info "Pipeline preparation timed out"
                                      {:category :preparation_timeout})
-              initial (deref prepared-signal preparation-timeout-ms
+              initial (wait/deref prepared-signal preparation-timeout-ms
                              :attractor.server/preparation-timeout)
               prepared
               (if (= initial :attractor.server/preparation-timeout)
@@ -205,7 +207,7 @@
 
                     :registering
                     (let [observed
-                          (deref prepared-signal preparation-timeout-ms
+                          (wait/deref prepared-signal preparation-timeout-ms
                                  :attractor.server/registration-timeout)]
                       (if (= observed :attractor.server/registration-timeout)
                         (if (compare-and-set! preparation-phase
@@ -224,7 +226,7 @@
                                        {:category :preparation_failed})})
 
                     :failed
-                    (deref prepared-signal 0
+                    (wait/deref prepared-signal 0
                            {:error (ex-info "Pipeline preparation failed"
                                             {:category :preparation_failed})})
 
@@ -264,7 +266,7 @@
           (cons (sse-frame from (nth events from)) (event-stream pipeline-id (inc from)))
           (or (nil? pipe) (contains? terminal-statuses (:status pipe)))
           (list (str "event: end\ndata: " (rjson/write {:status (str (or (:status pipe) :gone)) :event_count from}) "\n\n"))
-          :else (do (core/sleep 25) (recur)))))))
+          :else (do (scope/sleep 25) (recur)))))))
 
 (defn app-handler [req]
   (let [path (or (:path req) "")

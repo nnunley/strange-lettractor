@@ -26,7 +26,8 @@
             [io :as io]
             [attractor.rt.env :as env]
             [attractor.rt.json :as rjson]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (def manifest-file "mcp.edn")
 (def approvals-file-name "mcp-approvals.edn")
@@ -562,7 +563,7 @@
     (loop []
       (if (compare-and-set! lock false true)
         (try (f) (finally (reset! lock false)))
-        (do (core/sleep 5)
+        (do (scope/sleep 5)
             (recur))))))
 
 (defn- refresh-material [server-ctx]
@@ -1031,7 +1032,7 @@
         (let [admitted @acquired config-digest (mcp-config-digest (map :evidence admitted))
               lock (:lifecycle_lock @session)]
           (when lock
-            (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur))))
+            (loop [] (when-not (compare-and-set! lock false true) (scope/sleep 1) (recur))))
           (try
             (when (or (= :closed (:state @session)) (:abort_signaled @session))
               (fail! :mcp-cancelled {:reason :session-closed-during-admission}))

@@ -13,7 +13,9 @@
             [attractor.handlers :as handlers]
             [attractor.interviewer :as interviewer]
             [attractor.status :as status]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.wait :as wait]
+            [attractor.rt.scope :as scope]))
 
 (def default-max-steps 10000)
 
@@ -381,7 +383,7 @@
                                                      (not= :running @controller)))
                               :cancellation_reason (fn [] @controller))
             deadline (+ started-at timeout-ms)
-            task (core/future
+            task (scope/future
                    (err/try*
                      {:outcome (handler timed-node ctx graph logs-root)}
                      (catch :cancelled e
@@ -393,7 +395,7 @@
         (loop []
       (when (pipeline-cancelled?)
         (signal-cancellation! controller :pipeline_cancelled))
-      (let [execution (deref task 5 pending)]
+      (let [execution (wait/deref task 5 pending)]
         (when (pipeline-cancelled?)
           (signal-cancellation! controller :pipeline_cancelled))
         (cond
@@ -417,7 +419,7 @@
                     ;; cancellation so it can take precedence before join.
                     (when (pipeline-cancelled?)
                       (signal-cancellation! controller :pipeline_cancelled))
-                    (let [result (deref task 5 pending)]
+                    (let [result (wait/deref task 5 pending)]
                       (when (pipeline-cancelled?)
                         (signal-cancellation! controller :pipeline_cancelled))
                       (if (= pending result)
@@ -462,7 +464,7 @@
          node-id (:id node)
          retry-counts (or (:retry-counts options) (atom {}))
          runtime {:retry-counts retry-counts
-                  :sleep-fn (or (:sleep-fn options) core/sleep)
+                  :sleep-fn (or (:sleep-fn options) scope/sleep)
                   :random-fn (or (:random-fn options) rand)}
          ;; Handlers emit their own event families (parallel, interview)
          ;; through the same observer; :index is the stage's position.
@@ -806,7 +808,7 @@
                         :child_logs child-logs
                         :event event}))
            task
-           (core/future
+           (scope/future
              (run-child-pipeline! child-graph child-registry child-logs
                                   child-context child-cancelled? child-event
                                   (:retry-policy options) state))]
@@ -844,7 +846,7 @@
      (loop [remaining delay-ms]
        (when (and (> remaining 0) (not (cancelled?)))
          (let [chunk (min remaining 100)]
-           (core/sleep chunk)
+           (scope/sleep chunk)
            (recur (- remaining chunk))))))})
 
 (defn- step-limit-failure [max-steps completed-nodes on-event & [duration-ms]]

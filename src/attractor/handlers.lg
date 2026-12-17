@@ -15,7 +15,9 @@
             [attractor.fan-in-llm :as fanin-llm]
             [attractor.status :as status]
             [attractor.rt.error :as err]
-            [attractor.rt.fs :as fs]))
+            [attractor.rt.fs :as fs]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.wait :as wait]))
 
 ;; Shape to handler type mapping (Section 2.8)
 (def shape-to-type
@@ -88,7 +90,7 @@
                       (tool-environment-options timeout-ms))
         cancelled? (:cancelled? node)
         stop-watcher (atom false)
-        watcher (core/future
+        watcher (scope/future
                   (loop []
                     (cond
                       @stop-watcher nil
@@ -98,7 +100,7 @@
                         (catch :all _ nil))
                       :else
                       (do
-                        (core/sleep 2)
+                        (scope/sleep 2)
                         (recur)))))]
     (err/try*
       (let [res ((:exec_command environment) cmd timeout-ms (env/cwd) env-vars)
@@ -288,21 +290,21 @@
         ;; Native channel operations and nested go/future work inherit this owner.
         ;; UPSTREAM nooga/let-go#806: async/map still escapes to the root scope.
         ;; Revisit helper coverage after the fix; see docs/let-go-followups.md.
-        scope (core/scope-open)
+        scope (scope/open)
         closed? (atom false)
         close-owned! (fn []
                        (when-not @closed?
                          (reset! closed? true)
                          ;; Zero means indefinite drain: cleanup may not escape
                          ;; through with-scope's default five-second timeout.
-                         (core/scope-close! scope 0)))]
+                         (scope/close! scope 0)))]
     (try
       (loop [pending (map-indexed vector branches)
              active [] completed {} primary-error nil]
         ;; A tagged value is read from the actual future, not from a signal sent
         ;; before its cleanup. A slot is reusable only after its worker has joined.
         (let [observed (mapv (fn [worker]
-                              [worker (deref (:future worker) 0 ::pending)]) active)
+                              [worker (wait/deref (:future worker) 0 ::pending)]) active)
               finished (mapv second (filter #(not= ::pending (second %)) observed))
               active (mapv first (filter #(= ::pending (second %)) observed))
               primary-error (or primary-error (first (keep :error finished)))
@@ -334,7 +336,7 @@
                     (recur (rest pending) active completed (:error launched)))
                 (recur (rest pending) (conj active (:worker launched)) completed primary-error)))
 
-            :else (do (when (empty? finished) (core/sleep 1))
+            :else (do (when (empty? finished) (scope/sleep 1))
                       (recur pending active completed primary-error)))))
       (finally (reset! stop true) (close-owned!)))))
 
@@ -358,7 +360,7 @@
                         branch-ctx (context/ctx-clone ctx)
                         branch-logs (str logs-root "/branches/" target-id)
                         branch-start (if pass-edge? branch-edge target-id)]
-                    (core/future
+                    (scope/future
                       ;; UPSTREAM nooga/let-go#805: futures swallow exceptions.
                       ;; Keep explicit transport until verified native error
                       ;; propagation; restoration: docs/let-go-followups.md.
@@ -501,7 +503,7 @@
                                     (attempt-cancelled?))))
             stop-child (:stop-child callbacks)
             now-fn (or (:now-fn callbacks) #(System/currentTimeMillis))
-            sleep-fn (or (:sleep-fn callbacks) core/sleep)
+            sleep-fn (or (:sleep-fn callbacks) scope/sleep)
             cooperative-sleep
             (fn [duration]
               (loop [remaining duration]

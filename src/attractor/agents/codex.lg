@@ -6,7 +6,9 @@
   (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [attractor.rt.env :as env]
             [attractor.codex.transport :as transport]
             [attractor.operation-owner :as operation]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.wait :as wait]))
 
 (defn- fail! [category message & [data]]
   (throw (ex-info message (merge {:category category :source :codex} data))))
@@ -34,7 +36,7 @@
         done (promise) failure (atom nil)
         deadline (+ (System/currentTimeMillis) (:timeout_ms opts))
         check! (fn []
-                 (when (or (cancelled?) (core/scope-cancelled?))
+                 (when (or (cancelled?) (scope/cancelled?))
                    (fail! :cancelled "Codex agent cancelled"))
                  (when @failure (fail! :codex-protocol (str "Codex transport failed: " @failure)))
                  (when (>= (System/currentTimeMillis) deadline)
@@ -51,7 +53,7 @@
                        (transport/send! @t {"id" id "method" method "params" params})
                        (let [response (loop [] (check!)
                                         (if (realized? reply) @reply
-                                          (do (deref reply 5 nil) (recur))))]
+                                          (do (wait/deref reply 5 nil) (recur))))]
                          (if (contains? response "error")
                            (fail! :codex-error (str method " failed: " (get-in response ["error" "message"])) {:error (get response "error")})
                            (get response "result")))
@@ -88,7 +90,7 @@
                                (if (and @cancel-observed @turn
                                         (< (- (System/currentTimeMillis) @cancel-observed) 200)
                                         (< (System/currentTimeMillis) deadline)
-                                        (not (core/scope-cancelled?)))
+                                        (not (scope/cancelled?)))
                                  nil
                                  (check!))
                                (catch :all e (reset! stopping true) (throw e))))
@@ -98,7 +100,7 @@
                                (let [handle (first (swap-vals! t (fn [_] ::closed)))]
                                  (when (map? handle)
                                   (transport/close!
-                                    (if (or @stopping (cancelled?) (core/scope-cancelled?)
+                                    (if (or @stopping (cancelled?) (scope/cancelled?)
                                            (>= (System/currentTimeMillis) deadline))
                                      (assoc handle :shutdown-ms 0)
                                      handle)))))})]
@@ -130,9 +132,9 @@
                   (cancelled?) (do (err/try* (transport/send! @t {"id" (swap! next-id inc) "method" "turn/interrupt"
                                                              "params" {"threadId" @thread "turnId" @turn}})
                                         (catch :all _ nil))
-                                   (deref done 2000 nil)
+                                   (wait/deref done 2000 nil)
                                    (fail! :cancelled "Codex agent cancelled"))
-                  :else (do (check!) (core/sleep 10) (recur))))
+                  :else (do (check!) (scope/sleep 10) (recur))))
             (let [{:keys [status error]} @done]
               (case status
                 "completed" (do (emit! :completed {"status" status "text" @text})
@@ -141,7 +143,7 @@
                 "transport-failed" (fail! :codex-protocol (str "Codex transport failed: " (get error "message")))
                 (fail! :codex-result (str "Codex turn " status ": " (get error "message")) {:status status :error error})))))
         (catch :cancelled e
-          (if (or (core/scope-cancelled?) (cancelled?))
+          (if (or (scope/cancelled?) (cancelled?))
             (fail! :cancelled "Codex agent cancelled")
             (throw e)))
         (catch :all e

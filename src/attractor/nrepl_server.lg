@@ -1,10 +1,12 @@
 (ns attractor.nrepl-server
   (:require [net :as net] [bencode :as bencode] [attractor.nrepl-hub :as protocol]
             [attractor.ids :as ids]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]
+            [attractor.rt.wait :as wait]))
 
 (defn- locked [lock f]
-  (loop [] (when-not (compare-and-set! lock false true) (sleep 1) (recur)))
+  (loop [] (when-not (compare-and-set! lock false true) (scope/sleep 1) (recur)))
   (try (f) (finally (reset! lock false))))
 
 (defn- serve-connection! [server id connection done]
@@ -41,7 +43,7 @@
                 (let [id (ids/prefixed "connection") done (promise)]
                   (swap! (:state server) assoc-in [:connections id] {:connection connection :done done})
                   (err/try*
-                    (future (serve-connection! server id connection done))
+                    (scope/future (serve-connection! server id connection done))
                     (catch :all e
                       (net/close! connection)
                       (deliver done true)
@@ -66,7 +68,7 @@
                   :allow_stop (true? (:allow_stop opts)) :stop_requested (promise)
                   :state (atom {:closed false :connections {}}) :accept_done (promise)}]
       (err/try*
-        (future (accept-clients! server))
+        (scope/future (accept-clients! server))
         server
         (catch :all e (net/close! listener) (throw e))))))
 
@@ -79,6 +81,6 @@
     (net/close! (:listener server))
     (doseq [entry connections] (net/close! (:connection entry)))
     (doseq [done (cons (:accept_done server) (map :done connections))]
-      (when (= ::pending (deref done 6000 ::pending))
+      (when (= ::pending (wait/deref done 6000 ::pending))
         (throw (ex-info "nREPL adapter worker did not settle" {:category :shutdown-timeout}))))
     {:closed true}))

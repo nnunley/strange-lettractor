@@ -15,7 +15,8 @@
             [attractor.operation-owner :as owner]
             [attractor.rt.error :as err]
             [attractor.rt.text :as text]
-            [attractor.rt.fs :as fs]))
+            [attractor.rt.fs :as fs]
+            [attractor.rt.scope :as scope]))
 
 (defn- response-header [response header-name]
   (let [headers (or (:headers response) {})
@@ -3236,7 +3237,7 @@
       (check-operation! control)
       (let [remaining (- finish (System/currentTimeMillis))]
         (when (> remaining 0)
-          (core/sleep (min 10 remaining))
+          (scope/sleep (min 10 remaining))
           (recur))))))
 
 (defn- controlled-retry-policy [control policy]
@@ -3276,7 +3277,7 @@
         max-delay (double (:max_delay policy))
         sleep-fn (or (:sleep_fn policy)
                      (fn [delay-seconds]
-                       (core/sleep (long (* delay-seconds 1000.0)))))
+                       (scope/sleep (long (* delay-seconds 1000.0)))))
         on-retry (or (:on_retry policy) (fn [_ _ _] nil))]
     (loop [attempt 0]
       (let [result (err/try*
@@ -3404,7 +3405,7 @@
         (mapcat (fn [window]
                   (mapv deref
                         (mapv (fn [tool-call]
-                                (core/future (execute-tool-call tools tool-call repair control)))
+                                (scope/future (execute-tool-call tools tool-call repair control)))
                               window))))
         (partition-all tool-dispatch-window tool-calls)))
 

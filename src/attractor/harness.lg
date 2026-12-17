@@ -1,7 +1,8 @@
 (ns attractor.harness
   "Durable continual harness ledger. All mutation paths share one validated transaction."
   (:require [attractor.ids :as ids] [clojure.edn :as edn]
-            [clojure.string :as str] [attractor.rt.fs :as fs] [attractor.rt.json :as rjson] [attractor.rt.proc :as proc]))
+            [clojure.string :as str] [attractor.rt.fs :as fs] [attractor.rt.json :as rjson] [attractor.rt.proc :as proc]
+            [attractor.rt.scope :as scope]))
 
 (def schema-version 1)
 (def default-overview-entry-limit 10)
@@ -85,7 +86,7 @@
 (defn- with-ledger-lock [h operation]
   (let [lock (:lock (meta h))]
     (when-not lock (throw (ex-info "Expected a harness created by make-harness" {})))
-    (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur)))
+    (loop [] (when-not (compare-and-set! lock false true) (scope/sleep 1) (recur)))
     (try (operation) (finally (reset! lock false)))))
 (defn persist! [h]
   ;; Read the snapshot only after admission, so lifecycle saves cannot overwrite

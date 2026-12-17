@@ -6,7 +6,8 @@
   (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [attractor.rt.fs :as fs]
             [attractor.hub :as hub] [attractor.console.input :as input]
             [attractor.agents.registry :as registry]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.wait :as wait]))
 
 (defn- fail! [message] (throw (ex-info message {:category :console})))
 (defn- short-id [id] (ids/short id))
@@ -31,7 +32,7 @@
   (let [timeout (get opts :request_timeout_ms 5000)
         console {:hub hub :request_timeout_ms timeout
                  :request_fn (or (:request_fn opts)
-                                 (fn [request] (deref (hub/request! hub request) timeout
+                                 (fn [request] (wait/deref (hub/request! hub request) timeout
                                                       {:error {:category :request-timeout}})))
                  :events_fn (or (:events_fn opts) (fn [client cursor] (hub/events-since hub client cursor)))
                  :agent_defaults (or (:agent_defaults opts) {})

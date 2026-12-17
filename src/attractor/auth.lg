@@ -18,7 +18,8 @@
             [attractor.context-discovery :as capacity]
             [attractor.rt.error :as err]
             [attractor.rt.env :as env]
-            [attractor.rt.proc :as proc]))
+            [attractor.rt.proc :as proc]
+            [attractor.rt.scope :as scope]))
 
 (def default-timeout-ms 15000)
 (def keychain-service-namespace "dev.attractor.oauth")
@@ -502,7 +503,7 @@
                           :requests 0 :mismatches 0
                           :captured nil :captured-count 0
                           :closed false})]
-    (core/future
+    (scope/future
       (err/try*
         (loop []
           (let [state @state-atom
@@ -548,7 +549,7 @@
           (if (>= (System/currentTimeMillis) deadline)
             (do (close-code-listener! server)
                 (fail! :auth-timeout {:reason :authorization-not-completed}))
-            (do (core/sleep 50)
+            (do (scope/sleep 50)
                 (recur))))))))
 (defn token-host
   "Canonical keychain host for a token endpoint: scheme stripped, path

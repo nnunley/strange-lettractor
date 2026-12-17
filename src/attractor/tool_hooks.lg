@@ -1,5 +1,5 @@
 (ns attractor.tool-hooks
-  (:require [clojure.string :as str] [attractor.rt.io :as rio] [attractor.rt.json :as rjson] [attractor.rt.error :as err]))
+  (:require [clojure.string :as str] [attractor.rt.io :as rio] [attractor.rt.json :as rjson] [attractor.rt.error :as err] [attractor.rt.scope :as scope]))
 
 ;; Shared across independent sessions as well as descendants writing one stage.
 (def append-lock (atom false))
@@ -16,7 +16,7 @@
     :else (throw (ex-info "Unsupported hook JSON value" {}))))
 
 (defn- append! [stage record]
-  (loop [] (when-not (compare-and-set! append-lock false true) (sleep 1) (recur)))
+  (loop [] (when-not (compare-and-set! append-lock false true) (scope/sleep 1) (recur)))
   (try
     (let [writer (rio/open (str stage "/tool-hooks.edn") :append)]
       (try (rio/write! writer (str (pr-str record) "\n"))

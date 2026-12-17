@@ -2,7 +2,8 @@
   "HTTP controls over a supplied hub request function; no execution registry."
   (:require [attractor.ids :as ids] [clojure.string :as str] [attractor.rt.json :as rjson]
             [attractor.graphviz :as graphviz] [attractor.thread-ui :as thread-ui]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.scope :as scope]))
 
 (defn- response [value & [status]]
   {:status (or status 200)
@@ -49,7 +50,7 @@
           :timed_out (response {:error "Failed to start pipeline: preparation timed out"} 400)
           :failed (response {:error (str "Failed to start pipeline: "
                                         (get-in snapshot [:result :error :message] "preparation failed"))} 400)
-          :pending (do (sleep 10) (recur))
+          :pending (do (scope/sleep 10) (recur))
           (throw (ex-info "Hub returned an invalid admission state" {:category :hub-error})))))))
 
 (defn- event-cursor [req event-count]
@@ -83,7 +84,7 @@
               ;; connection even when the workflow has no new events.
               (>= (System/nanoTime) heartbeat-at)
               (cons ": keep-alive\n\n" (event-body request! id from))
-              :else (do (sleep 25) (recur heartbeat-at)))))))
+              :else (do (scope/sleep 25) (recur heartbeat-at)))))))
     (catch :all e
       (list (str "event: stream.error\ndata: "
                  (rjson/write
