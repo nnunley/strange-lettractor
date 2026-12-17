@@ -270,6 +270,29 @@ Design calls:
   change, chosen by the user; it is the one exception to the
   "no new features" non-goal.
 
+### Portability debt is reported, not enforced (decided 2026-12-16)
+
+Code written for let-go alone must keep working and keep its suite green.
+Application code, freehand included, should not have to know the
+compatibility layer exists.
+
+- The hard checks are the ones only portability work can break: where
+  reader conditionals may appear, clause order and keys, `:default` naming
+  only `impl.portable`, `impl.portable` staying host-free, and the
+  implementation-selection test. They fail the run on every dialect.
+- Direct use of a let-go host namespace (`os io json http net async
+  bencode hash math term syscall`), raw catch-alls (`(catch Object …)`,
+  `(thrown? Object …)`), and let-go `clojure.core` extras outside
+  `src/attractor/rt/` are portability debt. They are not a test failure.
+  A report lists them by namespace and kind (`lgx portability-report`,
+  also a CI artifact) and feeds each non-let-go dialect's todo list.
+- The fronts are the project's ordinary runtime library: documented, named
+  for what they do, the natural first choice for new code. Nothing forces
+  their use; migrations move existing code onto them with the codemod.
+- Most application code should reach the host through domain APIs
+  (`attractor.execution` for files and processes, for example) rather than
+  through fronts or host namespaces, so the portable surface stays small.
+
 ### Conformance suite and todo lists
 
 - `test/conformance/` holds behaviour tests for each capability and for the

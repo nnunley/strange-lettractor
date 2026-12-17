@@ -23,6 +23,7 @@
 - Every task ends with the full suite green on the pinned runtime: `lgx test` exits 0.
 - Mechanical rewrites of call sites use the codemod from Task 3, never hand edits across files.
 - Commits use Conventional Commits; no attribution trailer.
+- Portability debt outside `src/attractor/rt/` (host-namespace requires, raw catch-alls, let-go core extras) is reported by `lgx portability-report`, never a test failure (spec: "Portability debt is reported, not enforced"). Only the layout checks and the selection test fail a run.
 - Verified before writing this plan (pinned let-go): `lgx test` discovers `test/conformance/*_test.cljc` as `conformance.*` namespaces, and a macro rewriting `(catch :all e …)`/`(catch :errors e …)` to `Object`/`Throwable` works with `finally`.
 
 ## Review Focus
@@ -212,6 +213,27 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 
 ---
 
+### Task 5b: Portability report replaces the host-require gate
+
+Added 2026-12-16 after the spec decision "Portability debt is reported, not enforced": code written for let-go alone, such as freehand, must stay green.
+
+**Files:**
+- Create: `test/harness/portability.cljc` (the scan), `test/harness/portability_report.lg` (CLI entry), `test/conformance/portability_test.cljc`
+- Modify: `test/conformance/layout_lint_test.cljc` (remove `app-code-requires-no-host-namespaces` and `pending-host-requires`; keep every other check), `lgx.edn` (task `portability-report`)
+
+**Interfaces:**
+- Produces: `harness.portability/scan [files] -> {ns-sym {:host-requires #{sym} :raw-catches n :core-extras #{sym}}}` over `{:path :text}` maps, using the layout lint's existing stripping and ns-form helpers (move shared helpers into `test/harness/portability.cljc` and have the lint require them; no duplication).
+- Produces: `lgx portability-report [--edn]` prints the debt for `src/` outside `src/attractor/rt/`, grouped by namespace then kind, with totals; `--edn` prints the map. Exit 0 whatever it finds.
+
+- [ ] **Step 1: Failing tests** in `portability_test.cljc`: `scan` on strings finds a host require behind a header, counts `(catch Object` and `(thrown? Object`, and lists a bare `sleep` call; an `rt/` path is excluded by the report's file selection; a file with none of these yields no entry.
+- [ ] **Step 2: Run to verify failure.**
+- [ ] **Step 3: Implement** the scan and the report; remove the gate from the lint.
+- [ ] **Step 4: Verify** — `lgx test test/conformance/` passes; `lgx portability-report` lists today's debt (the 58 namespaces the gate listed, with their host namespaces) and exits 0.
+- [ ] **Step 5: Full suite** — `lgx test` exit 0.
+- [ ] **Step 6: Commit** — `test(rt): report portability debt instead of failing on it`
+
+---
+
 ### Task 6: `rt.fs` (complete) and `rt.env`
 
 **Files:**
@@ -228,7 +250,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 - [ ] **Step 2: Verify failure.**
 - [ ] **Step 3: Implement;** rewire `native-glob` to `:mtime-ns`. The existing glob tests in `test/attractor/execution_test.lg` must stay green.
 - [ ] **Step 4: Migrate callers** (`cljmod qualify` with the `os/`→`fs/`/`env/` and `io/`→`fs/` maps); move `dotenv.lg`'s `os/setenv` to `env/setenv!` and every `os/getenv` to `env/getenv`.
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires`.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists the migrated host namespaces for the migrated files.
 - [ ] **Step 6: Commit** — `refactor(rt): fs and env fronts; numeric mtime for glob ordering`
 
 ---
@@ -245,7 +267,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 
 - [ ] **Step 1: Failing tests** — `sh-returns-exit-out-err` (`(proc/sh "/bin/sh" "-c" "echo hi; echo err >&2; exit 3")` → `{:exit 3 :out "hi\n" :err "err\n"}`); `sh-dir-env-in` (`{:dir "/tmp" :env {"X" "1"} :in "abc"}` with `pwd; echo $X; cat`); `sh-start-failure-category`; `pid-is-positive`.
 - [ ] **Step 2–4:** verify failure, implement, migrate (`auth.lg` drops `os/exec` + `.Output` for `proc/sh` with `:in`).
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires`.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists the migrated host namespaces for the migrated files.
 - [ ] **Step 6: Commit** — `refactor(rt): proc front for subprocesses`
 
 ---
@@ -263,7 +285,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 
 - [ ] **Step 1: Audit `json/` call sites, write the contract into the `rt.json` docstring, and the failing tests** — `read-bytes-returns-bytes-utf8` (file containing `"héllo"` → 6 bytes; at EOF of a non-growing file returns nil); `buffer-collects-bytes`; `json-string-keys-default`, `json-keywords-option`, `json-big-int-exact` (`"12345678901234567890"`), `json-writes-string-keys`, `json-whole-float` (pins today's let-go result for `"1.0"`).
 - [ ] **Step 2–4:** verify failure, implement, migrate.
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires`.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists the migrated host namespaces for the migrated files.
 - [ ] **Step 6: Commit** — `refactor(rt): io and json fronts`
 
 ---
@@ -290,7 +312,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
   - `alts-wakes-on-value-and-timeout`
   - `all-catches-cancellation-errors-does-not`: a future sleeps 2000 ms inside `(err/try* … (catch <clause> _ <clause>))` wrapped in an outer `(catch :all _ :propagated)`; the scope is closed after 50 ms; `:all` yields `:all`, `:errors` yields `:propagated` (verified on pinned let-go: `Object` catches `Cancelled`, `Throwable` does not)
 - [ ] **Step 2–4:** verify failure, implement, migrate (`core/future` → `scope/future` everywhere so conveyance is uniform).
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires` (`async` removed). Grep `core/scope-\|core/sleep\|core/future\|(sleep ` in `src` → nothing.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists `async` for migrated files. Grep `core/scope-\|core/sleep\|core/future\|(sleep ` in `src` → nothing.
 - [ ] **Step 6: Commit** — `refactor(rt): scope and wait fronts own concurrency and cancellation`
 
 ---
@@ -307,7 +329,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 
 - [ ] **Step 1: Failing tests** — `request-returns-status-headers-body`; `stream-body-reads-lines`; `request-timeout-category`; `cancelled-scope-aborts-request` (`:http-cancelled` within 500 ms of `close!`).
 - [ ] **Step 2–4:** verify failure, implement (the let-go impl maps Go error strings to categories in one place), migrate.
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires`.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists the migrated host namespaces for the migrated files.
 - [ ] **Step 6: Commit** — `refactor(rt): http client front with typed errors`
 
 ---
@@ -324,7 +346,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 
 - [ ] **Step 1: Failing tests** — `serves-ring-response`; `streams-lazy-seq-per-element` (client reads the first SSE event before the seq's second element is realised); `stop-releases-port` (a second `start!` on the same port succeeds after `stop!`).
 - [ ] **Step 2–4:** verify failure, implement, migrate (`cli.lg` callers keep blocking by derefing a promise the handle never delivers until `stop!`).
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires`.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists the migrated host namespaces for the migrated files.
 - [ ] **Step 6: Commit** — `refactor(rt): http server front with explicit lifecycle`
 
 ---
@@ -342,7 +364,7 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 
 - [ ] **Step 1: Failing tests** — `bencode-round-trips` (`{"op" "eval" "n" 42 "l" [1 "a"]}`) and `bencode-rejects-truncated-input` (`:category :bencode-truncated`); `close-unblocks-read`; `term-size-is-pair-or-nil`.
 - [ ] **Step 2–4:** verify failure, implement, migrate.
-- [ ] **Step 5: Conformance + full suite;** update `fronts` and `pending-host-requires`.
+- [ ] **Step 5: Conformance + full suite;** update `fronts`; `lgx portability-report` no longer lists the migrated host namespaces for the migrated files.
 - [ ] **Step 6: Commit** — `refactor(rt): net, bencode and term fronts`
 
 ---
@@ -369,9 +391,9 @@ Generate it once from the tree (the lint's own scan, printed), paste it in sorte
 ### Task 14: Close out step 1
 
 **Files:**
-- Modify: `test/conformance/layout_lint_test.cljc` (`pending-host-requires` must now be empty except tiny-tui-related `term` use in `console/tui.lg`, recorded with a comment pointing at the later plan)
+- No file changes expected beyond fixes the steps reveal.
 
-- [ ] **Step 1:** Remove the remaining entries; run `lgx test test/conformance/layout_lint_test.cljc` → PASS.
+- [ ] **Step 1:** `lgx portability-report` lists no host-namespace use in migrated code; the remaining entries are tiny-tui-related `term` use in `console/tui.lg` and code that is not part of step 1's migration (for example freehand), each a todo for later plans.
 - [ ] **Step 2:** `grep -rnE '\((os|io|json|http|net|async|bencode|hash|math|term|syscall)/' src --include='*.lg'` outside `src/attractor/rt/` → only `console/tui.lg`'s tiny-tui calls.
 - [ ] **Step 3:** Full suite on the pinned runtime, `lgx test` exit 0; `lgx runners` all green.
 - [ ] **Step 4: Commit** — `test(rt): host namespaces confined to the runtime layer`
