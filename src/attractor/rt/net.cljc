@@ -13,11 +13,20 @@
    close! closes a listener or a connection; closing a connection makes a
    read! blocked on it in another thread return or throw.
 
+   Cancellation: reads do not observe the current scope. A read! blocked
+   in a task keeps blocking when its scope is closed, and close! on that
+   scope waits for it (up to its timeout); closing the connection ends it.
+
    bencode-write! sends one value in a single write. bencode-read! returns
    the next value, or nil at end of input; with timeout-ms it throws
    \"bencode/read! timeout after <n>ms\" when the whole value has not arrived
-   in time, and the connection stays usable (a value partly read when the
-   timeout fires is dropped, as with let-go's native decoder). Input that
+   in time. A value partly read when the timeout fires is dropped, as with
+   let-go's native decoder, so the stream may no longer be at a value
+   boundary; bytes that arrive later are read next. The timeout leaves the
+   native read pending as a task of the scope current at the read, so
+   close! on that scope blocks until the connection is closed or bytes
+   arrive. Rule: after a timed-out read, close the connection; the pending
+   native read stays tied to the scope until then. Input that
    ends inside a value's string bytes throws \"bencode/read!: unexpected EOF\"; ending
    anywhere else in a value reads as nil, as let-go's native decoder did.
    See attractor.rt.impl.portable.bencode for the value mapping."
@@ -53,7 +62,8 @@
   (impl/dial host port))
 
 (defn read!
-  "A byte array of at most n bytes from conn, or nil at end of input."
+  "A byte array of at most n bytes from conn, or nil at end of input. Blocks
+   until bytes arrive or conn is closed; scope cancellation does not stop it."
   [conn n]
   (impl/read! conn n))
 
@@ -69,7 +79,9 @@
 
 (defn bencode-read!
   "The next bencoded value from conn, or nil at end of input; with
-   timeout-ms, throws when it has not arrived in time."
+   timeout-ms, throws when it has not arrived in time. After a timeout,
+   close conn: the pending native read stays tied to the current scope
+   until then (see the namespace docstring)."
   ([conn] (bencode-read! conn nil))
   ([conn timeout-ms]
    (bencode/read-message (impl/byte-source conn timeout-ms))))

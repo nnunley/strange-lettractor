@@ -12,7 +12,11 @@
 
    Secrets: :in and :env values never appear in any process's argv (a
    dialect that must wrap the program passes them on stdin or through a
-   file only the user can read). Callers put secrets in :in, never in args."
+   file only the user can read). Callers put secrets in :in, never in args.
+
+   Cancellation: sh does not observe the current scope. A program runs to
+   completion even when its scope is closed or already cancelled, and
+   close! on that scope waits for it like any other task."
   (:require #?(:lg [attractor.rt.impl.lg.proc :as impl])))
 
 (def implementation impl/id)

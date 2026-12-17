@@ -135,3 +135,46 @@
           (is (= :error kind))
           (is (str/starts-with? (str message) "bencode/read!: ") message)))
       (finally (close-all all)))))
+
+(defn- live-drains
+  "Polls (scope/live s) until it is zero, at most bound-ms; true if it did."
+  [s bound-ms]
+  (let [until (+ (text/now-ms) bound-ms)]
+    (loop []
+      (cond (zero? (scope/live s)) true
+            (> (text/now-ms) until) false
+            :else (do (scope/sleep 20) (recur))))))
+
+(deftest a-blocked-read-does-not-observe-scope-close
+  ;; Pinned let-go behaviour: read! does not stop when its scope is closed;
+  ;; close! waits for it until its timeout, and closing the connection ends it.
+  (let [[listener client server] (pair)
+        s (scope/open)
+        reader (scope/future (err/try* [:value (net/read! server 16)] (catch :all e [:error])))]
+    (try
+      (scope/sleep 50)
+      (let [started (text/now-ms)]
+        (scope/close! s 300)
+        (is (<= 250 (- (text/now-ms) started)) "close! waited for the blocked read")
+        (is (= 1 (scope/live s)))
+        (is (= ::pending (wait/deref reader 50 ::pending)) "the read is still blocked"))
+      (net/close! server)
+      (is (not= ::still-blocked (wait/deref reader 2000 ::still-blocked)))
+      (is (live-drains s 2000))
+      (finally (close-all [server client listener])))))
+
+(deftest a-timed-out-read-holds-its-scope-until-the-connection-closes
+  ;; Pinned let-go behaviour: the native read a timeout leaves pending is a
+  ;; task of the scope current at the read, so close the connection after a
+  ;; timed-out read.
+  (let [[listener client server] (pair)
+        s (scope/open)]
+    (try
+      (is (some? (failure #(net/bencode-read! server 50))))
+      (let [started (text/now-ms)]
+        (scope/close! s 300)
+        (is (<= 250 (- (text/now-ms) started)) "close! waited for the pending read")
+        (is (= 1 (scope/live s))))
+      (net/close! server)
+      (is (live-drains s 2000))
+      (finally (close-all [server client listener])))))

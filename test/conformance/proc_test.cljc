@@ -121,3 +121,21 @@
   (let [hostile "it's \"q\" $HOME `x` ; echo pwned\nline2"]
     (is (= (str hostile "|")
            (:out (proc/sh {:env {"RT_PROC_H" hostile}} "/bin/sh" "-c" "printf '%s|' \"$RT_PROC_H\""))))))
+
+(deftest sh-runs-to-completion-when-its-scope-closes
+  ;; Pinned let-go behaviour: sh does not observe scope cancellation, and
+  ;; close! waits for the running program.
+  (let [s (scope/open)
+        tasks (mapv (fn [call] (scope/future (err/try* [:ok (call)] (catch :all e [:threw e]))))
+                    [#(proc/sh "/bin/sleep" "1")
+                     #(proc/sh {:in "x"} "/bin/sh" "-c" "cat >/dev/null; sleep 1")
+                     #(proc/sh {:dir "/tmp"} "/bin/sleep" "1")])]
+    (scope/sleep 100)
+    (let [started (System/currentTimeMillis)]
+      (scope/close! s 5000)
+      (let [elapsed (- (System/currentTimeMillis) started)]
+        (is (<= 600 elapsed 4000) (str "close! took " elapsed " ms"))))
+    (doseq [t tasks]
+      (let [[kind r] (deref t 3000 [:timeout])]
+        (is (= :ok kind))
+        (is (= 0 (:exit r)))))))
