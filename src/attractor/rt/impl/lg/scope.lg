@@ -1,0 +1,20 @@
+(ns attractor.rt.impl.lg.scope
+  "let-go implementation behind attractor.rt.scope: let-go's native scopes.
+   Natives are called through their vars, never captured, so tests that
+   redefine them (core/future*, core/sleep) still intercept them."
+  (:refer-clojure :exclude [open close! future bound-fn* sleep])
+  (:require [clojure.core :as core]))
+
+(def id :lg)
+
+(defn open [] (core/scope-open))
+(defn close! [scope timeout-ms] (core/scope-close! scope timeout-ms))
+(defn live [scope] (core/scope-live scope))
+(defn cancelled? [] (core/scope-cancelled?))
+(defn sleep [ms] (core/sleep ms))
+(defn bound-fn* [f] (core/bound-fn* f))
+
+(defn future-form
+  "The expansion of attractor.rt.scope/future: let-go's own future macro."
+  [body]
+  (cons 'clojure.core/future body))
