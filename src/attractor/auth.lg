@@ -13,7 +13,7 @@
             [clojure.core :as core]
             [attractor.rt.io :as rio]
             [attractor.rt.text :as text]
-            [net :as net]
+            [attractor.rt.net :as rnet]
             [attractor.rt.json :as rjson]
             [attractor.context-discovery :as capacity]
             [attractor.rt.error :as err]
@@ -428,7 +428,7 @@
 
 (defn- read-request-text [connection max-bytes]
   (loop [chunks [] total 0]
-    (let [piece (err/try* (net/read! connection (min 4096 (- max-bytes total)))
+    (let [piece (err/try* (rnet/read! connection (min 4096 (- max-bytes total)))
                      (catch :all _ nil))]
       (if (nil? piece)
         (str/join "" chunks)
@@ -448,8 +448,8 @@
                       "Content-Type: text/plain\r\n"
                       "Content-Length: " (count (text/utf8-bytes body)) "\r\n"
                       "Connection: close\r\n\r\n" body)]
-    (err/try* (net/write! connection response) (catch :all _ nil))
-    (err/try* (net/close! connection) (catch :all _ nil))
+    (err/try* (rnet/write! connection response) (catch :all _ nil))
+    (err/try* (rnet/close! connection) (catch :all _ nil))
     nil))
 
 (defn- handle-one-redirect! [state-atom connection expected-state path]
@@ -496,8 +496,8 @@
   (when (str/blank? (str expected-state))
     (fail! :auth-configuration {:reason :listener-requires-non-blank-state}))
   (let [options (or opts {})
-        listener (net/listen "127.0.0.1" (or (:port options) 0))
-        port (:port (net/local-address listener))
+        listener (rnet/listen "127.0.0.1" (or (:port options) 0))
+        port (:port (rnet/local-address listener))
         state-atom (atom {:expected expected-state
                           :path (or (:path options) "/callback")
                           :requests 0 :mismatches 0
@@ -511,7 +511,7 @@
                            (< (:requests state) (or (:max-requests options) 32))
                            (nil? (:captured state)))]
             (if live?
-              (do (let [connection (err/try* (net/accept listener) (catch :all _ nil))]
+              (do (let [connection (err/try* (rnet/accept listener) (catch :all _ nil))]
                     (when (some? connection)
                       (err/try*
                         (let [outcome (capacity/call!
@@ -521,19 +521,19 @@
                                           :done)
                                         {:timeout_ms 30000})]
                           (when (and (map? outcome) (= :unavailable (:status outcome)))
-                            (err/try* (net/close! connection) (catch :all _ nil))))
+                            (err/try* (rnet/close! connection) (catch :all _ nil))))
                         (catch :all _ nil))))
                   (recur))
               nil)))
         (catch :all _ nil)
-        (finally (err/try* (net/close! listener) (catch :all _ nil)))))
+        (finally (err/try* (rnet/close! listener) (catch :all _ nil)))))
     {:server listener :port port :state-atom state-atom}))
 
 (defn close-code-listener!
   "Idempotent listener teardown."
   [server]
   (err/try* (swap! (:state-atom server) assoc :closed true) (catch :all _ nil))
-  (err/try* (net/close! (:server server)) (catch :all _ nil))
+  (err/try* (rnet/close! (:server server)) (catch :all _ nil))
   nil)
 
 (defn await-code!

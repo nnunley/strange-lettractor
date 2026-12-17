@@ -1,5 +1,5 @@
 (ns attractor.nrepl-server
-  (:require [net :as net] [bencode :as bencode] [attractor.nrepl-hub :as protocol]
+  (:require [attractor.rt.net :as rnet] [attractor.nrepl-hub :as protocol]
             [attractor.ids :as ids]
             [attractor.rt.error :as err]
             [attractor.rt.scope :as scope]
@@ -12,20 +12,20 @@
 (defn- serve-connection! [server id connection done]
   (err/try*
     (loop []
-      (when-let [message (bencode/read! connection)]
+      (when-let [message (rnet/bencode-read! connection)]
         (let [stop? (and (:allow_stop server) (= "attractor/stop" (get message "op")) (string? (get message "id")))
               reply (if stop?
                       {"id" (get message "id") "status" ["done"]}
                       (protocol/handle-message (:hub server) message))
               reply (if (and (:allow_stop server) (= "describe" (get message "op")) (contains? reply "ops"))
                       (assoc-in reply ["ops" "attractor/stop"] {}) reply)]
-          (bencode/write! connection reply)
+          (rnet/bencode-write! connection reply)
           ;; Host cleanup may close this socket; acknowledge before waking it.
           (when stop? (deliver (:stop_requested server) true)))
         (recur)))
     (catch :all _ nil) ;; A failed socket terminates this connection only.
     (finally
-      (net/close! connection)
+      (rnet/close! connection)
       (locked (:lock server)
         (fn []
           (deliver done true)
@@ -34,18 +34,18 @@
 (defn- accept-clients! [server]
   (err/try*
     (loop []
-      (when-let [connection (net/accept (:listener server))]
+      (when-let [connection (rnet/accept (:listener server))]
         (locked (:lock server)
           (fn []
             (let [state @(:state server)]
               (if (or (:closed state) (>= (count (:connections state)) (:max_clients server)))
-                (net/close! connection)
+                (rnet/close! connection)
                 (let [id (ids/prefixed "connection") done (promise)]
                   (swap! (:state server) assoc-in [:connections id] {:connection connection :done done})
                   (err/try*
                     (scope/future (serve-connection! server id connection done))
                     (catch :all e
-                      (net/close! connection)
+                      (rnet/close! connection)
                       (deliver done true)
                       (swap! (:state server) update :connections dissoc id)
                       (throw e))))))))
@@ -62,15 +62,15 @@
   (let [port (get opts :port 0) max-clients (get opts :max_clients 32)]
     (when-not (and (integer? port) (<= 0 port 65535) (integer? max-clients) (pos? max-clients))
       (throw (ex-info "Invalid listener options" {:category :invalid-options})))
-    (let [listener (net/listen "127.0.0.1" port)
-          server {:hub h :listener listener :address (net/local-address listener)
+    (let [listener (rnet/listen "127.0.0.1" port)
+          server {:hub h :listener listener :address (rnet/local-address listener)
                   :max_clients max-clients :lock (atom false)
                   :allow_stop (true? (:allow_stop opts)) :stop_requested (promise)
                   :state (atom {:closed false :connections {}}) :accept_done (promise)}]
       (err/try*
         (scope/future (accept-clients! server))
         server
-        (catch :all e (net/close! listener) (throw e))))))
+        (catch :all e (rnet/close! listener) (throw e))))))
 
 (defn close! [server]
   (let [connections (locked (:lock server)
@@ -78,8 +78,8 @@
                         (swap! (:state server) assoc :closed true)
                         (vals (:connections @(:state server)))))]
     ;; Close every socket before joining anything: reads and writes may block.
-    (net/close! (:listener server))
-    (doseq [entry connections] (net/close! (:connection entry)))
+    (rnet/close! (:listener server))
+    (doseq [entry connections] (rnet/close! (:connection entry)))
     (doseq [done (cons (:accept_done server) (map :done connections))]
       (when (= ::pending (wait/deref done 6000 ::pending))
         (throw (ex-info "nREPL adapter worker did not settle" {:category :shutdown-timeout}))))
