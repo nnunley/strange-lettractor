@@ -2,12 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [clojure.string :as str]
             [attractor.rt.fs :as fs]
-            #?(:lg [os :as os])))
-
-(defn- sh
-  "Runs a command, returning {:exit :out}. Host-specific until rt.proc lands."
-  [& args]
-  #?(:lg (apply os/sh args)))
+            [attractor.rt.proc :as proc]))
 
 (defn- scratch-dir [label]
   (let [dir (str (fs/temp-dir) "/rt-fs-" label "-" (System/currentTimeMillis))]
@@ -15,7 +10,7 @@
     dir))
 
 (defn- touch! [path timestamp]
-  (is (= 0 (:exit (sh "/usr/bin/touch" "-d" timestamp path)))))
+  (is (= 0 (:exit (proc/sh "/usr/bin/touch" "-d" timestamp path)))))
 
 (deftest stat-mtime-orders-sub-second
   (let [dir (scratch-dir "mtime")

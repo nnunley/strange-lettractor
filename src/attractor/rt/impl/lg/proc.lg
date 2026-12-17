@@ -1,0 +1,52 @@
+(ns attractor.rt.impl.lg.proc
+  "let-go host half of attractor.rt.proc. Plain calls go straight to os/sh.
+   Calls with :dir, :env or :in run through /bin/sh -c with a quoted script."
+  (:require [os :as os]
+            [syscall :as syscall]
+            [clojure.string :as str]))
+
+(def id :lg)
+
+(defn- start-failed [message]
+  (ex-info message {:category :process-start-failed}))
+
+(defn- plain-result [r]
+  {:exit (:exit r) :out (:out r) :err (:err r)})
+
+(defn sh-direct
+  "os/sh on args as given; rethrows a failure to start as :process-start-failed."
+  [args]
+  (let [r (try (apply os/sh args)
+               (catch Object e (throw (start-failed (ex-message e)))))]
+    (plain-result r)))
+
+(defn quote-shell
+  "s as one single-quoted /bin/sh word."
+  [s]
+  (str "'" (str/replace (str s) "'" "'\\''") "'"))
+
+(defn- script [dir env-map in args]
+  (let [valid-name? #(re-matches #"[A-Za-z_][A-Za-z0-9_]*" (str %))]
+    (doseq [k (keys env-map)]
+      (when-not (valid-name? k)
+        (throw (ex-info (str "invalid environment variable name: " k) {:name k}))))
+    (str (when dir (str "cd " (quote-shell dir) " || exit 127; "))
+         (apply str (for [[k v] env-map]
+                      (str "export " k "=" (quote-shell v) "; ")))
+         (when (some? in) (str "printf %s " (quote-shell in) " | "))
+         "exec " (str/join " " (map quote-shell args)))))
+
+(defn sh-wrapped
+  "Runs args under /bin/sh -c with :dir and :in from opts and env-map exported.
+   The shell reports a program it cannot start as exit 126 or 127."
+  [opts env-map args]
+  (let [r (plain-result
+            (sh-direct ["/bin/sh" "-c" (script (:dir opts) env-map (:in opts) args)]))]
+    (if (and (contains? #{126 127} (:exit r))
+             (re-find #"not found|No such file|Not a directory|Permission denied|cannot execute" (:err r)))
+      (throw (start-failed (str/trim (:err r))))
+      r)))
+
+(defn exit [code] (os/exit code))
+
+(defn pid [] (syscall/getpid))
