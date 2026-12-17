@@ -46,8 +46,7 @@
    message, when the code is malformed, or when it is unbalanced or has
    input after its last complete form: nothing is silently dropped. Every
    dialect's implementation must read with read-eval disabled (#= is an
-   error, as on let-go; on the JVM bind *read-eval* to false) and must not
-   evaluate anything while reading."
+   error, as on let-go; on the JVM bind *read-eval* to false)."
   [code-string]
   (impl/read-code (or code-string "")))
 
