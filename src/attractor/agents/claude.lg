@@ -14,7 +14,10 @@
 ;; are kept as a vector of byte-array pieces plus their total size, so a
 ;; chunk never re-copies what is already pending, and only bytes up to a
 ;; newline are decoded: a multi-byte character split across reads is joined
-;; before it is decoded.
+;; before it is decoded. Every step that touches all bytes of a chunk
+;; (newline test, slicing, decoding) is a native buffer or string operation;
+;; the byte-by-byte scan runs only on a chunk known to hold a newline, and
+;; stops at the last one.
 (def ^:private empty-pending {:pieces [] :size 0})
 
 (defn- decode-pieces [pieces]
@@ -24,17 +27,16 @@
 
 (defn- pending-text [pending] (decode-pieces (:pieces pending)))
 
-(defn- last-newline [chunk]
-  (loop [i (dec (count chunk))]
-    (cond (neg? i) nil
-          (= 10 (aget chunk i)) i
-          :else (recur (dec i)))))
-
-(defn- slice
-  "Bytes from (inclusive) to (exclusive) of bs as a new byte array. The vec
-  is load-bearing: let-go's byte-array rejects an empty lazy seq."
-  [bs from to]
-  (byte-array (vec (take (- to from) (drop from bs)))))
+(defn- last-newline
+  "Index of the last newline byte of chunk, or nil. A newline byte (10)
+  never occurs inside a multi-byte UTF-8 sequence, so decoding the chunk
+  and searching the text answers whether there is one."
+  [chunk]
+  (when (str/includes? (decode-pieces [chunk]) "\n")
+    (loop [i (dec (count chunk))]
+      (cond (neg? i) nil
+            (= 10 (aget chunk i)) i
+            :else (recur (dec i))))))
 
 (defn- frame-chunk
   "Appends chunk to pending. Returns [complete pending']: complete is the
@@ -42,8 +44,12 @@
   when chunk has no newline; pending' holds the bytes after it."
   [pending chunk]
   (if-let [cut (last-newline chunk)]
-    (let [tail (slice chunk (inc cut) (count chunk))]
-      [(decode-pieces (conj (:pieces pending) (slice chunk 0 cut)))
+    (let [buffer (rio/byte-buffer)
+          _ (rio/buffer-write! buffer chunk)
+          head (rio/buffer-read! buffer cut)
+          _ (rio/buffer-read! buffer 1)
+          tail (rio/buffer-read! buffer (- (count chunk) cut 1))]
+      [(decode-pieces (conj (:pieces pending) head))
        (if (pos? (count tail)) {:pieces [tail] :size (count tail)} empty-pending)])
     [nil {:pieces (conj (:pieces pending) chunk) :size (+ (:size pending) (count chunk))}]))
 

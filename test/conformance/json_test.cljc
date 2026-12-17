@@ -21,9 +21,22 @@
   (is (integer? (json/read "1.0")))
   (is (= 1.5 (json/read "1.5"))))
 
+(defn- keywordize-every-depth
+  "What codex/transport did before writing (json-safe): keyword keys at
+   every depth, through maps and sequential values."
+  [x]
+  (cond (map? x) (into {} (map (fn [[k v]] [(keyword (name k)) (keywordize-every-depth v)]) x))
+        (sequential? x) (mapv keywordize-every-depth x)
+        :else x))
+
 (deftest json-writes-string-keys
   (is (= "{\"a\":1,\"b\":{\"c\":[1,2]}}" (json/write {"a" 1 "b" {"c" [1 2]}})))
-  (is (= (json/write {:a 1 :b {:c [1 2]}}) (json/write {"a" 1 "b" {"c" [1 2]}}))))
+  (is (= (json/write {:a 1 :b {:c [1 2]}}) (json/write {"a" 1 "b" {"c" [1 2]}})))
+  (doseq [m [{"a/b" 1}
+             {"x" [{"a/b" {"c" nil}} {"d" [{"e" "f"}]}]}
+             {"id" 7 "method" "turn/start"
+              "params" {"threadId" "t" "input" [{"type" "text" "text" "é"}]}}]]
+    (is (= (json/write (keywordize-every-depth m)) (json/write m)) (pr-str m))))
 
 (deftest json-writes-string-keys-verbatim
   ;; Callers write string-keyed maps directly (codex/transport no longer

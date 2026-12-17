@@ -1,5 +1,6 @@
 (ns conformance.io-test
   (:require [clojure.test :refer [deftest is]]
+            [attractor.rt.error :as err]
             [attractor.rt.fs :as fs]
             [attractor.rt.io :as io]
             [attractor.rt.text :as text]))
@@ -57,6 +58,14 @@
     (io/buffer-write! buffer (byte-array [(first bs)]))
     (io/buffer-write! buffer (byte-array [(second bs)]))
     (is (= "é" (io/buffer-string buffer)))))
+
+(deftest buffer-read-takes-exact-bytes
+  (let [buffer (io/byte-buffer)]
+    (io/buffer-write! buffer (text/utf8-bytes "hé\nx"))
+    (is (= [104 195] (unsigned (io/buffer-read! buffer 2))))
+    (is (= [] (unsigned (io/buffer-read! buffer 0))))
+    (is (= [169 10 120] (unsigned (io/buffer-read! buffer 3))))
+    (is (err/thrown-any? (io/buffer-read! buffer 1)) "fewer bytes than requested")))
 
 (deftest url-encode-is-form-encoding
   (is (= "a+b%2F%C3%A9%3F%26%3D%2B" (io/url-encode "a b/é?&=+"))))

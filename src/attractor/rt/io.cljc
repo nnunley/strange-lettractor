@@ -16,7 +16,8 @@
 
    Byte buffers: (byte-buffer) collects bytes written with buffer-write!;
    buffer-string decodes everything written so far as UTF-8, so a character
-   split across writes comes back whole.
+   split across writes comes back whole. buffer-read! removes bytes from the
+   front of the buffer, which makes a buffer the way to slice a byte array.
 
    url-encode and url-decode are application/x-www-form-urlencoded
    component coding: a space encodes as +, and + decodes as a space."
@@ -75,6 +76,12 @@
   "Appends a byte array, or a string as its UTF-8 bytes, to buffer."
   [buffer bytes-or-string]
   (impl/buffer-write! buffer bytes-or-string))
+
+(defn buffer-read!
+  "Removes the next n bytes of buffer and returns them as a byte array (empty
+   when n is 0). Throws when fewer than n bytes are available."
+  [buffer n]
+  (impl/buffer-read! buffer n))
 
 (defn buffer-string
   "Everything written to buffer so far, decoded as UTF-8."

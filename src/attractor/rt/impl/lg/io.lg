@@ -28,5 +28,17 @@
 (defn buffer-write! [buffer bytes-or-string] (.Write buffer bytes-or-string) nil)
 (defn buffer-string [buffer] (io/buffer-str buffer))
 
+(defn buffer-read!
+  "The buffer's Read fills the array in place; a short read means fewer than
+   n bytes were available (an empty buffer makes Read throw EOF itself)."
+  [buffer n]
+  (let [out (byte-array n)]
+    (when (pos? n)
+      (let [got (.Read buffer out)]
+        (when (< got n)
+          (throw (ex-info "byte buffer holds fewer bytes than requested"
+                          {:requested n :available got})))))
+    out))
+
 (defn url-encode [s] (io/encode :url s))
 (defn url-decode [s] (io/decode :url s))
