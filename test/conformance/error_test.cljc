@@ -15,7 +15,7 @@
 
 (deftest later-clause-catches-when-earlier-class-misses
   (is (= :all (err/try* (throw (ex-info "x" {}))
-                        (catch Cancelled _ :cancelled)
+                        (catch :cancelled _ :cancelled)
                         (catch :all _ :all)))))
 
 (deftest errors-catches-ex-info
