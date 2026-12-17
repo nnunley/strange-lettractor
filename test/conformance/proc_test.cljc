@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [attractor.rt.env :as env]
             [attractor.rt.error :as err]
-            [attractor.rt.proc :as proc]))
+            [attractor.rt.proc :as proc]
+            [attractor.rt.scope :as scope]))
 
 (deftest sh-returns-exit-out-err
   (let [r (proc/sh "/bin/sh" "-c" "echo hi; echo err >&2; exit 3")]
@@ -39,3 +40,84 @@
 (deftest pid-is-positive
   (is (pos? (proc/pid)))
   (is (integer? (proc/pid))))
+
+(defn- secret [label] (str "rt-proc-secret-" label "-" (random-uuid)))
+
+(defn- process-table
+  "Every process's full argv, one per line. No secret is in this argv."
+  []
+  (:out (proc/sh "/bin/ps" "-A" "-ww" "-o" "args=")))
+
+(defn- argv-while-running
+  "Runs (proc/sh opts ...) with a marker argv word in a future and returns
+   the process table taken while the child is running (polled until the
+   marker shows, at most 3 s), with whether the child finished in time."
+  [opts]
+  (let [marker (str "rt-proc-marker-" (random-uuid))
+        child (scope/future (proc/sh opts "/bin/sh" "-c" "cat >/dev/null; sleep 2" marker))
+        table (loop [n 0]
+                (let [t (process-table)]
+                  (if (or (str/includes? t marker) (>= n 30))
+                    t
+                    (do (scope/sleep 100) (recur (inc n))))))
+        result (deref child 6000 ::timeout)]
+    {:marker marker :table table :result result}))
+
+(deftest secrets-stay-out-of-every-argv
+  (let [overlay-secret (secret "overlay")]
+    (env/setenv! "ATTRACTOR_RT_PROC_OVERLAY_SECRET" overlay-secret)
+    (doseq [extra [{} {:dir "/tmp"}]]
+      (let [in-secret (secret "in") env-secret (secret "env")
+            opts (merge {:in in-secret :env {"RT_PROC_SECRET" env-secret}} extra)
+            {:keys [marker table result]} (argv-while-running opts)]
+        (is (str/includes? table marker) (str "child seen running " extra))
+        (is (= 0 (:exit result)) (str "child finished " extra))
+        (doseq [s [in-secret env-secret overlay-secret]]
+          (is (not (str/includes? table s)) (str "secret in argv " extra)))))))
+
+(deftest sh-stdin-only-runs-the-program-directly
+  (let [{:keys [marker table]} (argv-while-running {:in "x"})]
+    (is (str/includes? table marker))
+    (is (not (str/includes? table "exec '/bin/sh'")))))
+
+(deftest a-program-exiting-127-is-not-a-start-failure
+  (doseq [opts [{:dir "/tmp"} {:env {"RT_PROC_Z" "1"}} {:in "x"}]]
+    (let [r (proc/sh opts "/bin/sh" "-c" "cat >/dev/null; echo 'prog: not found' >&2; exit 127")]
+      (is (= {:exit 127 :out "" :err "prog: not found\n"} r) (pr-str opts)))))
+
+(deftest sh-opts-keep-exit-out-err
+  (doseq [opts [{:in "in"} {:dir "/tmp" :in "in"} {:env {"RT_PROC_W" "w"}}]]
+    (is (= {:exit 3 :out "out\n" :err "err\n"}
+           (proc/sh opts "/bin/sh" "-c" "cat >/dev/null; echo out; echo err >&2; exit 3"))
+        (pr-str opts))))
+
+(deftest sh-large-stdin
+  (let [big (apply str (repeat 300000 "a"))]
+    (doseq [opts [{:in big} {:dir "/tmp" :in big}]]
+      (is (= "300000" (str/trim (:out (proc/sh opts "/usr/bin/wc" "-c")))) (pr-str (keys opts))))))
+
+(deftest start-failure-carries-the-native-cause
+  (doseq [call [#(proc/sh "/nonexistent/rt-proc-prog")
+                #(proc/sh {:in "x"} "/nonexistent/rt-proc-prog")]]
+    (let [e (err/try* (call) nil (catch :all e e))]
+      (is (= :process-start-failed (:category (ex-data e))))
+      (is (some? (ex-cause e)))
+      (is (str/includes? (ex-message e) "/nonexistent/rt-proc-prog")))))
+
+(deftest wrapped-start-failures
+  (doseq [[call text] [[#(proc/sh {:env {"A" "1"}} "rt-proc-no-such-program") "rt-proc-no-such-program"]
+                       [#(proc/sh {:dir "/tmp"} "/nonexistent/rt-proc-prog") "/nonexistent/rt-proc-prog"]
+                       [#(proc/sh {:dir "/nonexistent/rt-proc-dir"} "/bin/echo") "/nonexistent/rt-proc-dir"]]]
+    (let [e (err/try* (call) nil (catch :all e e))]
+      (is (= :process-start-failed (:category (ex-data e))) text)
+      (is (str/includes? (str (ex-message e)) text)))))
+
+(deftest env-option-wins-over-the-overlay
+  (env/setenv! "ATTRACTOR_RT_PROC_BOTH" "overlay")
+  (is (= "opt\n" (:out (proc/sh {:env {"ATTRACTOR_RT_PROC_BOTH" "opt"}}
+                                "/bin/sh" "-c" "echo $ATTRACTOR_RT_PROC_BOTH")))))
+
+(deftest env-option-values-are-taken-literally
+  (let [hostile "it's \"q\" $HOME `x` ; echo pwned\nline2"]
+    (is (= (str hostile "|")
+           (:out (proc/sh {:env {"RT_PROC_H" hostile}} "/bin/sh" "-c" "printf '%s|' \"$RT_PROC_H\""))))))

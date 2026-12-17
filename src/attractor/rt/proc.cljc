@@ -6,10 +6,14 @@
    {:exit :out :err} (a plain map). opts is a map of :dir (working
    directory), :env (extra variables) and :in (stdin text). A non-zero exit
    never throws. A program that cannot start throws ex-info with
-   :category :process-start-failed. Variables set through
-   attractor.rt.env/setenv! reach the child; :env wins over them."
-  (:require [attractor.rt.env :as env]
-            #?(:lg [attractor.rt.impl.lg.proc :as impl])))
+   :category :process-start-failed and the native error as its cause where
+   the dialect has one. Variables set through attractor.rt.env/setenv!
+   reach the child on every dialect; :env wins over them.
+
+   Secrets: :in and :env values never appear in any process's argv (a
+   dialect that must wrap the program passes them on stdin or through a
+   file only the user can read). Callers put secrets in :in, never in args."
+  (:require #?(:lg [attractor.rt.impl.lg.proc :as impl])))
 
 (def implementation impl/id)
 
@@ -17,10 +21,7 @@
   "Runs prog with args; see the namespace docstring for the optional opts map."
   [& args]
   (if (map? (first args))
-    (let [opts (first args)]
-      (impl/sh-wrapped (select-keys opts [:dir :in])
-                       (merge (env/env-overlay) (:env opts))
-                       (rest args)))
+    (impl/sh-opts (select-keys (first args) [:dir :env :in]) (rest args))
     (impl/sh-direct args)))
 
 (defn exit
