@@ -74,3 +74,10 @@
   (is (= [1969 12 31 23 59 59] (text/epoch-ms->utc-fields -1000)))
   (is (= 784111777000 (apply text/utc-ms (text/epoch-ms->utc-fields 784111777000))))
   (is (nil? (text/utc-ms 2100 2 29 0 0 0))))
+
+(deftest utf8-string-decodes-bytes
+  (is (= "héllo" (text/utf8-string (text/utf8-bytes "héllo"))))
+  (is (= "" (text/utf8-string (byte-array [])))))
+
+(deftest utf8-string-round-trips-astral-characters
+  (is (= "λ🙂" (text/utf8-string (text/utf8-bytes "λ🙂")))))

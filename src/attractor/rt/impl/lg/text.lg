@@ -1,7 +1,8 @@
 (ns attractor.rt.impl.lg.text
   "let-go implementation of the text capabilities that need the host:
-   UTF-8 bytes, SHA-256 and the clocks."
-  (:require [hash :as hash]))
+   UTF-8 bytes and their decoding, SHA-256 and the clocks."
+  (:require [hash :as hash]
+            [io :as io]))
 
 (def id :lg)
 
@@ -9,6 +10,15 @@
   "The UTF-8 bytes of a string; a byte array passes through unchanged."
   [s-or-bytes]
   (bytes s-or-bytes))
+
+(defn utf8-string
+  "The string of the UTF-8 byte array bs. let-go has no direct conversion;
+   writing the bytes into an io buffer and reading it back as a string is
+   the host's own byte-to-string path."
+  [bs]
+  (let [buffer (io/buffer)]
+    (.Write buffer bs)
+    (io/buffer-str buffer)))
 
 (defn sha256-hex
   "Lowercase hex SHA-256 of the UTF-8 bytes of s."

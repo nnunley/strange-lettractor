@@ -1,7 +1,7 @@
 (ns attractor.rt.text
   "Text front: bytes, base64, SHA-256, clocks and HTTP dates.
 
-   The implementation is split. The host half (utf8-bytes, sha256-hex,
+   The implementation is split. The host half (utf8-bytes, utf8-string, sha256-hex,
    now-ms, nanotime) is the dialect's own, required under its feature key;
    a dialect without one cannot load this front. base64-* uses the
    dialect's native codec where it has one (let-go: much faster than the
@@ -22,6 +22,11 @@
   "The UTF-8 bytes of a string as a byte array; a byte array passes through."
   [s-or-bytes]
   (impl/utf8-bytes s-or-bytes))
+
+(defn utf8-string
+  "The string whose UTF-8 encoding is the byte array bs."
+  [bs]
+  (impl/utf8-string bs))
 
 (defn sha256-hex
   "Lowercase hex SHA-256 of the UTF-8 bytes of s."
