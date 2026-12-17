@@ -36,14 +36,17 @@
 
 (defn- reader-loop! [transport]
   (let [{:keys [decoder on-message stdout stderr exit-file]} transport
-        reader (io/open stdout :read)]
+        reader (atom nil)]
     (err/try*
+      ;; Opened inside the try: this runs in a future, which would swallow
+      ;; the throw and leave every pending request waiting for its deadline.
+      (reset! reader (io/open stdout :read))
       (loop []
         (when-not @(:closing transport)
           (let [exited-before-read (some? (os/stat exit-file))]
             (when (> (or (:size (os/stat stderr)) 0) max-stderr-bytes)
               (fail! :stderr-overflow "Child stderr exceeded 64 KiB"))
-            (if-let [chunk (core/read-bytes reader 4096)]
+            (if-let [chunk (core/read-bytes @reader 4096)]
               (do
                 (doseq [frame (framing/feed! decoder (seq (text/utf8-bytes chunk)))]
                   (err/try* (on-message (:message frame))
@@ -63,7 +66,7 @@
                                                 (catch :all _ nil))})))
                 (do (core/sleep 5) (recur)))))))
       (catch :all e (report-failure! transport e))
-      (finally (io/close! reader)))))
+      (finally (when @reader (io/close! @reader))))))
 
 (declare close!)
 
@@ -86,6 +89,10 @@
                            :failed (atom nil) :closing (atom false) :eof (atom false) :closed (atom nil)})]
       (err/try*
         (sh! "/usr/bin/mkfifo" in)
+        ;; The reader opens stdout as soon as the FIFO rendezvous completes,
+        ;; which can precede the shell's own `> out`; create both files first.
+        (io/spit stdout "")
+        (io/spit stderr "")
         (let [script (str (str/join " " (map quote-arg command))
                           " < " (quote-arg in) " > " (quote-arg stdout) " 2> " (quote-arg stderr)
                           " & echo $! > " (quote-arg pid-file) "; wait $!; echo $? > " (quote-arg exit-file))]

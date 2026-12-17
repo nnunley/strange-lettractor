@@ -164,3 +164,17 @@
           (os/sh "/bin/kill" "-KILL" (str @child-pid)))
         (when @acquired-path
           (os/sh "/bin/rm" "-rf" "--" (subs @acquired-path 0 (- (count @acquired-path) 3))))))))
+
+(deftest unreadable-child-stdout-is-reported-not-swallowed
+  ;; The reader runs in a future, and a future swallows a throw (let-go #805),
+  ;; so an open failure must reach on-failure or callers wait for the deadline.
+  (let [reported (promise)
+        transport {:stdout "/nonexistent/codex-transport/out"
+                   :stderr "/nonexistent/codex-transport/err"
+                   :exit-file "/nonexistent/codex-transport/exit"
+                   :decoder nil :on-message (fn [_] nil)
+                   :on-failure (fn [e] (deliver reported e))
+                   :failed (atom nil) :closing (atom false) :eof (atom false)}]
+    (try (@#'transport/reader-loop! transport) (catch Object _ nil))
+    (is (some? (deref reported 1000 nil)) "open failure reached on-failure")
+    (is (some? @(:failed transport)))))

@@ -16,7 +16,7 @@
 (deftest spawned-server-has-an-exact-pid
   (let [handle (open-stdio ["/bin/cat"])]
     (try
-      (let [pid (mcp-client/server-pid handle)]
+      (let [pid (mcp-client/server-pid handle 2000)]
         (is (integer? pid))
         (is (pos? pid)))
       (finally (mcp-client/close-session! handle)))))
@@ -93,7 +93,7 @@
               (err/try* (mcp-client/session-request! handle "tools/list" {})
                    (catch :all e e)))]
     (core/sleep 500)
-    (let [pid (mcp-client/server-pid handle)]
+    (let [pid (mcp-client/server-pid handle 2000)]
       (is (pos? pid))
       (os/sh "/bin/kill" "-KILL" (str pid))
       (let [t0 (System/currentTimeMillis)
@@ -106,7 +106,7 @@
 
 (deftest close-reaps-first-level-grandchildren
   (let [handle (open-stdio ["/bin/sh" "-c" "sleep 30 & wait"] {:timeout-ms 5000})
-        sh-pid (mcp-client/server-pid handle)
+        sh-pid (mcp-client/server-pid handle 2000)
         children-of (fn [pid]
                       (let [out (err/try* (os/sh "/usr/bin/pgrep" "-P" (str pid))
                                      (catch :all _ {:exit 1}))]

@@ -1,12 +1,12 @@
 (ns hub-host-check
-  (:require [attractor.execution :as execution] [attractor.ids :as ids]
+  (:require [harness.ports :as ports] [attractor.execution :as execution] [attractor.ids :as ids]
             [attractor.nrepl-client :as client] [os :as os] [io :as io]
             [clojure.string :as str] [http :as http] [json :as json]
             [attractor.rt.error :as err]))
 (defn ensure! [v m] (when-not v (throw (ex-info m {}))))
 (defn quote-shell [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
 (defn check-http! [binary root port connection]
-  (let [http-port (+ 30000 (rand-int 20000)) base (str "http://127.0.0.1:" http-port)
+  (let [http-port (ports/fixture-port) base (str "http://127.0.0.1:" http-port)
         env (execution/make-local-environment {:working_dir root :env_policy :none :max_command_timeout_ms 30000})
         worker (future ((:exec_command env)
                          (str (quote-shell binary) " serve --connect " port " --port 127.0.0.1:" http-port)
