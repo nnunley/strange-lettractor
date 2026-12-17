@@ -1,7 +1,7 @@
 (ns attractor.evaluator-test
   "Unit tests for attractor.evaluator: scoped let-go execution,
    bounded timeouts, error handling, and dynamic tool authoring."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [attractor.evaluator :as eval]
             [attractor.harness :as harness]
@@ -85,12 +85,32 @@
       (is (str/includes? err "Evaluation Error [runtime_error]")))))
 
 (deftest timed-out-evaluation-is-joined-before-return
+  ;; Model code reaches blocking host operations only through env.
   (let [marker (atom false)
-        result (eval/eval-code "(do (core/sleep 250) (reset! (:marker env) true))"
-                              {:timeout_ms 100 :env {:marker marker}})]
+        result (eval/eval-code "(do ((:sleep env) 250) (reset! (:marker env) true))"
+                              {:timeout_ms 100 :env {:marker marker :sleep core/sleep}})]
     (is (= :timeout (:status result)))
     (core/sleep 350)
     (is (false? @marker))))
+
+(deftest host-access-from-model-code-is-a-subset-violation
+  (doseq [[code sym] [["(core/sleep 250)" 'core/sleep] ["(os/sh \"ls\")" 'os/sh]
+                      ["(eval '(+ 1 2))" 'eval] ["(System/currentTimeMillis)" 'System/currentTimeMillis]]]
+    (let [result (eval/eval-code code)]
+      (is (= :error (:status result)) code)
+      (is (= :subset-violation (:category result)) code)
+      (is (= sym (:symbol result)) code)
+      (is (str/includes? (:error result) (str sym)) code)))
+  (testing "nothing runs before the check"
+    (let [marker (atom false)]
+      (eval/eval-code "(reset! (:marker env) true) (os/sh \"ls\")" {:env {:marker marker}})
+      (is (false? @marker))))
+  (testing "the eval_letgo tool reports the violation to the model"
+    (is (str/includes? ((:executor (eval/eval-letgo-tool)) {"code" "(os/sh \"ls\")"} {})
+                       "Evaluation Error [subset-violation]: `os/sh`")))
+  (testing "a dynamic tool outside the subset is not compiled"
+    (let [error (err/try* (eval/compile-tool-fn "(fn [args env] (os/sh \"ls\"))") nil (catch :all e e))]
+      (is (= :subset-violation (:category (ex-data error)))))))
 
 (deftest compilation-rejects-top-level-execution
   (let [error (err/try* (eval/compile-tool-fn "(do (fn [args env] 1))") nil (catch :all e e))]
