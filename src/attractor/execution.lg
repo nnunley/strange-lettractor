@@ -2,7 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.core :as core]
             [attractor.rt.env :as env]
-            [os :as os]
+            [attractor.rt.proc :as proc]
             [attractor.patch :as patch]
             [attractor.rt.error :as err]
             [attractor.rt.text :as text]
@@ -144,7 +144,7 @@
     (sort (fs/ls root))))
 
 (defn- symbolic-link? [path]
-  (= 0 (:exit (os/sh "/bin/test" "-L" path))))
+  (= 0 (:exit (proc/sh "/bin/test" "-L" path))))
 
 (defn- walk-files [root relative]
   (let [stat (when-not (symbolic-link? root) (fs/stat root))]
@@ -540,7 +540,7 @@
                :duration_ms 0}
               (try
                 (let [result
-                      (apply os/sh
+                      (apply proc/sh
                              ;; Privileged mode suppresses BASH_ENV, ENV,
                              ;; inherited functions, and startup-option imports
                              ;; before the wrapper has sanitized the child env.
@@ -578,13 +578,13 @@
                 (finally
                   (with-control-lock
                     (fn [] (swap! active-commands dissoc command-id)))
-                  (os/sh "rm" "-f" timeout-marker)
-                  (os/sh "rm" "-f" cancel-marker))))))
+                  (proc/sh "rm" "-f" timeout-marker)
+                  (proc/sh "rm" "-f" cancel-marker))))))
         exec-command-stdin
         (fn [command timeout-ms requested-dir env-vars input]
           (when-not (string? input)
             (throw (ex-info "Command stdin must be a string" {:category :invalid-command-stdin})))
-          (let [created (os/sh "/usr/bin/mktemp" "-d" (str (fs/temp-dir) "/lettractor-stdin.XXXXXXXX"))]
+          (let [created (proc/sh "/usr/bin/mktemp" "-d" (str (fs/temp-dir) "/lettractor-stdin.XXXXXXXX"))]
             (when-not (= 0 (:exit created))
               (throw (ex-info "Unable to create private stdin directory" {:category :stdin-temp-create :stderr (:err created)})))
             (let [directory (str/trim (:out created))
@@ -592,11 +592,11 @@
                   primary-error (atom nil)
                   command-result (atom nil)
                   remove-owned (fn [& args]
-                                 (err/try* (apply os/sh args)
+                                 (err/try* (apply proc/sh args)
                                       (catch :all error {:exit -1 :error (ex-message error)
                                                            :data (ex-data error)})))]
               (err/try*
-                (let [file-result (os/sh "/usr/bin/mktemp" (str directory "/input.XXXXXXXX"))]
+                (let [file-result (proc/sh "/usr/bin/mktemp" (str directory "/input.XXXXXXXX"))]
                   (when-not (= 0 (:exit file-result))
                     (throw (ex-info "Unable to create private stdin file" {:category :stdin-temp-create :stderr (:err file-result)})))
                   (reset! payload (str/trim (:out file-result)))
@@ -711,7 +711,7 @@
        :os_version (fn [] (str (fs/os-name) "/" (fs/arch)))
        :inspect_command
        (fn [command]
-         (let [result (os/sh "/bin/bash" "-c"
+         (let [result (proc/sh "/bin/bash" "-c"
                              "cd \"$1\" && eval \"$2\""
                              "lettractor-inspect" working-dir command)]
            {:exit_code (:exit result)

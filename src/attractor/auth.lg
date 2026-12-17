@@ -15,10 +15,10 @@
             [attractor.rt.text :as text]
             [net :as net]
             [io :as io]
-            [os :as os]
             [attractor.context-discovery :as capacity]
             [attractor.rt.error :as err]
-            [attractor.rt.env :as env]))
+            [attractor.rt.env :as env]
+            [attractor.rt.proc :as proc]))
 
 (def default-timeout-ms 15000)
 (def keychain-service-namespace "dev.attractor.oauth")
@@ -68,7 +68,7 @@
 (defn- openssl-version-ok? [command]
   (err/try*
     (= 0 (:exit (capacity/call!
-                  (fn [] (os/sh command "version"))
+                  (fn [] (proc/sh command "version"))
                   {:timeout_ms 10000})))
     (catch :all _ false)))
 
@@ -82,11 +82,11 @@
         attempt (fn [command]
                   (let [outcome (capacity/call!
                                   (fn []
-                                    (let [process (os/with-stdin
-                                                    (apply os/exec (conj command "dgst" "-sha256" "-binary"))
-                                                    verifier)]
-                                      (err/try* (.Output process)
-                                           (catch :all _ :failed))))
+                                    (err/try*
+                                      (let [r (apply proc/sh {:in verifier}
+                                                     (conj command "dgst" "-sha256" "-binary"))]
+                                        (if (= 0 (:exit r)) (:out r) :failed))
+                                      (catch :all _ :failed)))
                                   {:timeout_ms 15000})]
                     (if (and (map? outcome) (= :unavailable (:status outcome)))
                       :failed
@@ -146,13 +146,13 @@
 ;; items stay service-scoped without collisions.
 
 (defn- default-run-command [argv stdin-text]
-  (let [command (apply os/exec argv)
-        fed (os/with-stdin command (str stdin-text))]
-    (err/try*
-      (let [output (.Output fed)]
-        {:exit 0 :out (str output) :err ""})
-      (catch :all error
-        {:exit 1 :out "" :err (ex-message error)}))))
+  (err/try*
+    (let [r (apply proc/sh {:in (str stdin-text)} argv)]
+      (if (= 0 (:exit r))
+        {:exit 0 :out (str (:out r)) :err ""}
+        {:exit 1 :out "" :err (str (:err r))}))
+    (catch :all error
+      {:exit 1 :out "" :err (ex-message error)})))
 
 (defn osxkeychain-store
   "Production macOS credential store over git credential-osxkeychain

@@ -1,6 +1,6 @@
 (ns attractor.engine
   (:require [attractor.ids :as ids] [clojure.string :as str]
-            [os :as os]
+            [attractor.rt.proc :as proc]
             [attractor.rt.fs :as fs]
             [json :as json]
             [attractor.rt.math :as rmath]
@@ -25,7 +25,7 @@
 (defn- write-stage-status! [logs-root node outcome]
   (err/try*
     (let [stage-dir (stage-directory logs-root node)]
-      (os/sh "mkdir" "-p" stage-dir)
+      (proc/sh "mkdir" "-p" stage-dir)
       (fs/spit (str stage-dir "/status.json")
                (status/outcome->status-json outcome)))
     (catch :all error
@@ -836,7 +836,7 @@
            instruction (or (get-in node [:attrs :manager.steer_prompt])
                            (context/ctx-get-string
                              ctx "manager.steering" "Continue toward the goal."))]
-       (os/sh "mkdir" "-p" target-dir)
+       (proc/sh "mkdir" "-p" target-dir)
        (fs/spit (str target-dir "/steering.md") instruction)))
 
    :sleep-fn

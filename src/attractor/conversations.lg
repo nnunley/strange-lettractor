@@ -3,7 +3,7 @@
   (:refer-clojure :exclude [close!])
   (:require [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [attractor.ids :as ids]
-            [attractor.rt.fs :as fs] [os :as os] [syscall :as syscall]
+            [attractor.rt.fs :as fs] [attractor.rt.proc :as proc]
             [attractor.rt.error :as err]))
 
 (defn- fail! [message category] (throw (ex-info message {:category category})))
@@ -83,7 +83,7 @@
       (fail! (str "Conversation owner changed or metadata is missing; leaving lock untouched: " path)
              :conversation-lock))
     (fs/delete (str path "/owner.edn"))
-    (let [result (os/sh "rmdir" path)]
+    (let [result (proc/sh "rmdir" path)]
       (when-not (= 0 (:exit result))
         (fail! (str "Cannot release conversation owner: " (:err result)) :conversation-lock)))))
 
@@ -91,11 +91,11 @@
   (let [lock-path (when root (str root "/owner.lock"))
         store {:root root :lock_path lock-path :lock (atom false) :closed (atom false)
                :snapshots (atom {}) :paths (atom {})
-               :owner (when root {:pid (syscall/getpid) :host (fs/hostname)
+               :owner (when root {:pid (proc/pid) :host (fs/hostname)
                                   :acquired_at_ms (System/currentTimeMillis) :token (ids/uuid-text)})}]
     (when root
       (fs/mkdirs root)
-      (let [result (os/sh "mkdir" lock-path)]
+      (let [result (proc/sh "mkdir" lock-path)]
         (when-not (= 0 (:exit result))
           (if (fs/exists? lock-path)
             (let [owner (owner-metadata lock-path)]
@@ -112,7 +112,7 @@
            (catch :all e
              (when (fs/exists? (str lock-path "/owner.edn"))
                (fs/delete (str lock-path "/owner.edn")))
-             (os/sh "rmdir" lock-path)
+             (proc/sh "rmdir" lock-path)
              (throw e))))
     (err/try*
       (when root

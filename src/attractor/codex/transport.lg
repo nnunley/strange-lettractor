@@ -7,7 +7,7 @@
    bounded framing decoder and hands complete frames to :on-message; any
    protocol failure is reported once through :on-failure and the transport is
    then only good for close!."
-  (:require [clojure.string :as str] [clojure.core :as core] [os :as os] [io :as io] [json :as json]
+  (:require [clojure.string :as str] [clojure.core :as core] [attractor.rt.proc :as proc] [io :as io] [json :as json]
             [attractor.codex.framing :as framing]
             [attractor.rt.error :as err]
             [attractor.rt.text :as text]
@@ -17,7 +17,7 @@
 (defn- fail! [kind message & [data]]
   (throw (ex-info message (merge {:category :codex-transport :kind kind} data))))
 (defn- sh! [& args]
-  (let [r (apply os/sh args)]
+  (let [r (apply proc/sh args)]
     (when-not (= 0 (:exit r)) (fail! :shell (str "command failed: " (str/join " " args)) {:stderr (:err r)}))
     (:out r)))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
@@ -97,7 +97,7 @@
         (let [script (str (str/join " " (map quote-arg command))
                           " < " (quote-arg in) " > " (quote-arg stdout) " 2> " (quote-arg stderr)
                           " & echo $! > " (quote-arg pid-file) "; wait $!; echo $? > " (quote-arg exit-file))]
-          (swap! resources assoc :shell (core/future (os/sh "/bin/sh" "-c" script))))
+          (swap! resources assoc :shell (core/future (proc/sh "/bin/sh" "-c" script))))
         ;; The FIFO rendezvous may fail after the shell has acquired a child.
         ;; Keep every acquired resource available to the failure cleanup.
         (swap! resources assoc :stdin (io/open in :write))
@@ -139,7 +139,7 @@
    PIDs are validated numeric to avoid matching unrelated processes."
   [child-pid signal]
   (when (numeric-pid? child-pid)
-    (err/try* (os/sh "/usr/bin/pkill" (str "-" signal) "-P" (str child-pid))
+    (err/try* (proc/sh "/usr/bin/pkill" (str "-" signal) "-P" (str child-pid))
          (catch :all _ nil)))
   nil)
 
@@ -167,15 +167,15 @@
                                 (recur)))))
               exited (or (await-exit transport ms)
                          (do (kill-tree! child-pid "TERM")
-                             (when child-pid (os/sh "/bin/kill" "-TERM" (str child-pid)))
+                             (when child-pid (proc/sh "/bin/kill" "-TERM" (str child-pid)))
                              (await-exit transport ms))
                          (do (kill-tree! child-pid "KILL")
-                             (when child-pid (os/sh "/bin/kill" "-KILL" (str child-pid)))
+                             (when child-pid (proc/sh "/bin/kill" "-KILL" (str child-pid)))
                              (await-exit transport ms)))
               _ (when-let [shell (:shell transport)] (deref shell (+ ms 1000) nil))
               _ (when-let [reader (:reader transport)] (deref reader (+ ms 1000) nil))
               exit-code (some-> (read-file-trim (:exit-file transport)) parse-long)
               result {:closed? true :reaped? (boolean exited) :exit_code exit-code}]
-          (os/sh "/bin/rm" "-rf" "--" (:dir transport))
+          (proc/sh "/bin/rm" "-rf" "--" (:dir transport))
           (reset! (:closed transport) result)
           result))))

@@ -4,7 +4,7 @@
   (:require [clojure.core :as core] [clojure.string :as str] [clojure.edn :as edn]
             [attractor.ids :as ids] [attractor.llm :as llm]
             [attractor.harness :as harness] [attractor.operation-owner :as owner]
-            [attractor.rt.fs :as fs] [os :as os] [json :as json]
+            [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [json :as json]
             [attractor.rt.error :as err]))
 
 (defn sanitize-incident
@@ -38,7 +38,7 @@
 
 (defn- fail! [message category] (throw (ex-info message {:category category})))
 (defn- git [repository & args]
-  (let [r (apply os/sh (concat ["git" "-c" "core.fsmonitor=false" "-C" repository] args))]
+  (let [r (apply proc/sh (concat ["git" "-c" "core.fsmonitor=false" "-C" repository] args))]
     (when-not (= 0 (:exit r)) (fail! (str "Repair repository: " (:err r)) :repair-repository))
     (str/trim (:out r))))
 (defn validate-config [config]
@@ -229,7 +229,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
       (err/try* (persist! r) (catch :all e (swap! (:state r) assoc :error (ex-message e))))
       ;; An empty directory lock is exclusive across processes. A crashed host
       ;; leaves it in place; operators can remove it only after checking ownership.
-      (os/sh "rmdir" (:lock_path r))
+      (proc/sh "rmdir" (:lock_path r))
       (deliver (:done r) true))))
 
 (defn start! [configuration callbacks]
@@ -239,7 +239,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
         directory (str repository "/attractor_runs/repairs")
         path (str directory "/index.edn") lock-path (str directory "/supervisor.lock")]
     (fs/mkdirs directory)
-    (when-not (= 0 (:exit (os/sh "mkdir" lock-path)))
+    (when-not (= 0 (:exit (proc/sh "mkdir" lock-path)))
       (fail! (str "Repair supervisor already owns this repository, or a stale lock remains: " lock-path) :repair-in-use))
     (err/try*
       (let [stored (when (fs/exists? path) (edn/read-string (fs/slurp path)))
@@ -261,7 +261,7 @@ is a recovery suggestion, not permission to replay writes or other side effects.
         ;; Rewrite legacy raw incidents before they can be inspected or reused.
         (when stored (persist! r))
         (core/future (coordinator! r)) r)
-      (catch :all e (os/sh "rmdir" lock-path) (throw e)))))
+      (catch :all e (proc/sh "rmdir" lock-path) (throw e)))))
 
 (defn request-activation! [r id]
   (loop []

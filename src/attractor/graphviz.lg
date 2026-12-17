@@ -1,14 +1,14 @@
 (ns attractor.graphviz
-  (:require [attractor.ids :as ids] [attractor.rt.fs :as fs] [os :as os]))
+  (:require [attractor.ids :as ids] [attractor.rt.fs :as fs] [attractor.rt.proc :as proc]))
 
 (defn render-svg [dot-source]
   (let [dot-path (str (fs/temp-dir) "/strange-lettractor-" (ids/uuid-text) ".dot")]
     (try
       (fs/spit dot-path dot-source)
-      (let [result (os/sh "dot" "-Tsvg" dot-path)]
+      (let [result (proc/sh "dot" "-Tsvg" dot-path)]
         (if (zero? (:exit result))
           (:out result)
           (throw (ex-info (str "Graphviz failed: " (:err result))
                           {:exit (:exit result)}))))
       (finally
-        (os/sh "rm" "-f" dot-path)))))
+        (proc/sh "rm" "-f" dot-path)))))

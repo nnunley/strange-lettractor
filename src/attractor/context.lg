@@ -4,7 +4,7 @@
             [clojure.core :as core]
             [json :as json]
             [attractor.rt.fs :as fs]
-            [os :as os]
+            [attractor.rt.proc :as proc]
             [attractor.status :as status]
             [attractor.rt.error :as err]))
 
@@ -299,7 +299,7 @@
     serialized))
 
 (defn- move-artifact-file! [source target]
-  (let [result (os/sh "mv" source target)]
+  (let [result (proc/sh "mv" source target)]
     (when-not (zero? (:exit result))
       (throw (ex-info "Failed to publish artifact file"
                       {:category :artifact-write-failed
@@ -466,8 +466,8 @@
 (defn init-run-dir [logs-root graph]
   (let [root (or logs-root "attractor_runs/run_latest")
         art-dir (str root "/artifacts")]
-    (os/sh "mkdir" "-p" root)
-    (os/sh "mkdir" "-p" art-dir)
+    (proc/sh "mkdir" "-p" root)
+    (proc/sh "mkdir" "-p" art-dir)
     (let [manifest {:id (:id graph)
                     :goal (:goal graph)
                     :start_time (str (System/currentTimeMillis))}]
@@ -477,7 +477,7 @@
 ;; Write stage artifacts (Section 5.6)
 (defn write-stage-artifacts [logs-root stage-id prompt response outcome]
   (let [stage-dir (str logs-root "/" stage-id)]
-    (os/sh "mkdir" "-p" stage-dir)
+    (proc/sh "mkdir" "-p" stage-dir)
     (when prompt
       (fs/spit (str stage-dir "/prompt.md") (str prompt)))
     (when response

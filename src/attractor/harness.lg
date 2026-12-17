@@ -1,7 +1,7 @@
 (ns attractor.harness
   "Durable continual harness ledger. All mutation paths share one validated transaction."
   (:require [attractor.ids :as ids] [clojure.edn :as edn]
-            [clojure.string :as str] [attractor.rt.fs :as fs] [json :as json] [os :as os]))
+            [clojure.string :as str] [attractor.rt.fs :as fs] [json :as json] [attractor.rt.proc :as proc]))
 
 (def schema-version 1)
 (def default-overview-entry-limit 10)
@@ -12,7 +12,7 @@
    :refinements []})
 (defn- normalize-kind [k] (if (keyword? k) k (keyword (str/lower-case (str k)))))
 (defn- now-iso []
-  (let [r (os/sh "date" "-u" "+%Y-%m-%dT%H:%M:%SZ")]
+  (let [r (proc/sh "date" "-u" "+%Y-%m-%dT%H:%M:%SZ")]
     (if (= 0 (:exit r)) (str/trim (:out r))
       (throw (ex-info "Unable to read clock" {:category :harness-clock})))) )
 (defn- random-id [prefix] (ids/prefixed prefix))
@@ -62,12 +62,12 @@
           parent (if index (subs path 0 index) ".")
           temporary (str path "." (random-id "write") ".tmp")]
       (when (and (seq parent) (not (fs/exists? parent)))
-        (let [r (os/sh "mkdir" "-p" parent)]
+        (let [r (proc/sh "mkdir" "-p" parent)]
           (when-not (= 0 (:exit r)) (throw (ex-info "Cannot create harness directory" {:path parent})))))
       (try
         (fs/spit temporary (if (str/ends-with? path ".json") (json/write-json state) (pr-str state)))
         (fs/rename temporary path)
-        (finally (when (fs/exists? temporary) (os/sh "rm" "-f" temporary)))))
+        (finally (when (fs/exists? temporary) (proc/sh "rm" "-f" temporary)))))
     path))
 (defn make-harness [& [initial]]
   (atom (cond (string? initial) (or (load-harness initial) (empty-harness-state))

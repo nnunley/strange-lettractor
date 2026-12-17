@@ -7,7 +7,7 @@
             [attractor.workflow :as workflow]
             [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [clojure.walk :as walk]
-            [attractor.rt.text :as text] [attractor.rt.fs :as fs] [os :as os] [json :as json]
+            [attractor.rt.text :as text] [attractor.rt.fs :as fs] [attractor.rt.proc :as proc] [json :as json]
             [attractor.rt.error :as err]))
 
 (defn- fail! [message & [data]]
@@ -18,9 +18,9 @@
   (and (number? x) (<= (- Double/MAX_VALUE) x Double/MAX_VALUE)))
 (defn- quote-shell [s] (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
 (defn- mkdir! [path]
-  (let [r (os/sh "mkdir" "-p" "-m" "700" path)]
+  (let [r (proc/sh "mkdir" "-p" "-m" "700" path)]
     (ensure! (= 0 (:exit r)) (str "Cannot create " path))
-    (ensure! (= 0 (:exit (os/sh "chmod" "700" path))) "Cannot protect training directory")))
+    (ensure! (= 0 (:exit (proc/sh "chmod" "700" path))) "Cannot protect training directory")))
 (defn- write! [path value]
   (let [tmp (str path "." (random-uuid) ".tmp")]
     (let [text (pr-str value)]
@@ -202,7 +202,7 @@
         root (:root config) state-path (str root "/state.edn") lock (str root "/writer.lock")
         fingerprint (text/sha256-hex (workflow/canonical-edn config))]
     (mkdir! root)
-    (ensure! (= 0 (:exit (os/sh "mkdir" "-m" "700" lock))) "Co-learning run is already owned; recover a stale lock explicitly")
+    (ensure! (= 0 (:exit (proc/sh "mkdir" "-m" "700" lock))) "Co-learning run is already owned; recover a stale lock explicitly")
     (try
       (let [initial (if (fs/exists? state-path)
                       (read! state-path)
@@ -289,7 +289,7 @@
                         (write! (str directory "/result.edn") (assoc state :activated_model model))
                         (recur (write! state-path next)))))))
               (finally (agent/close-session! session))))))
-      (finally (os/sh "rmdir" lock)))))
+      (finally (proc/sh "rmdir" lock)))))
 
 (defn make-handler []
   (fn [node _context _graph _logs-root]

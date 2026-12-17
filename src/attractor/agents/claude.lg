@@ -1,6 +1,6 @@
 (ns attractor.agents.claude
   (:require [attractor.ids :as ids] [attractor.execution :as execution] [clojure.core :as core]
-            [clojure.string :as str] [io :as io] [os :as os] [json :as json]
+            [clojure.string :as str] [io :as io] [attractor.rt.proc :as proc] [json :as json]
             [attractor.rt.error :as err]
             [attractor.rt.text :as text]
             [attractor.rt.env :as env]
@@ -9,7 +9,7 @@
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
 (defn- checked-sh [& args]
-  (let [r (apply os/sh args)]
+  (let [r (apply proc/sh args)]
     (when-not (= 0 (:exit r)) (fail! :claude-io "Claude agent temporary-file operation failed"))
     (:out r)))
 (defn- validate! [opts]
