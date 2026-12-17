@@ -10,7 +10,7 @@
 
 (def fronts
   "Capability fronts. Each later task appends the front it creates."
-  '[attractor.rt.fs attractor.rt.error])
+  '[attractor.rt.fs attractor.rt.error attractor.rt.text attractor.rt.math])
 
 (def host-namespaces '#{os io json http net async bencode hash math term syscall})
 (def feature-order [:lg :jolt :jank :clj :default])
