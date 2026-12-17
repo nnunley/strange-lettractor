@@ -108,7 +108,8 @@
   (let [s (scope/open) started (promise) out (promise)]
     (scope/future
       (deliver out (err/try* (reval/eval-subset code {:started started})
-                             (catch :all _ :stopped))))
+                             (catch :all _ :stopped)))
+      (deliver started false))
     (wait/deref started 3000 :none)
     (scope/sleep 20)
     (let [t0 (text/now-ms)]
@@ -124,7 +125,8 @@
                      "(let [while inc] (-> true (clojure.core/while)))"
                      "(let [doseq inc x 1] (-> [x (range)] clojure.core/doseq))"
                      "(-> 1 ((fn [_] (loop [] (recur)))))"
-                     "(cond-> 1 ((fn [] (loop [] (recur)))) inc)"]]
+                     "(cond-> 1 ((fn [] (loop [] (recur)))) inc)"
+                     "(let [case (fn [& xs] 1)] (case 0 (loop [] (recur)) 1))"]]
     (let [[outcome ms] (stop-ms (str "(deliver (:started env) true) " loop-code))]
       (is (= :stopped outcome) loop-code)
       (is (< ms 200) (str loop-code " stopped " ms " ms after close!")))))
@@ -138,7 +140,7 @@
                   "(let [{:strs [eval]} {}] eval)" "(clojure.core/let [x 1] x)"
                   "(attractor.rt.json/read \"1\")" "#(+ % 1)" "(fn [x] (x))" "(symbol \"eval\")"
                   "(try 1 (catch :errors e 2) (finally 3))"
-                  "(->> (for [x [1 2]] x) (into []))" "(let [while inc] (-> 1 while))"
+                  "(->> (for [x [1 2]] x) (into []))"
                   "(-> true while)" "(-> [x [1]] doseq)" "(cond-> 1 (let [a true] a) inc)"]]
       (is (nil? (reval/check (read-string code))) code)))
   (testing "rejected: the first symbol outside the subset"
@@ -175,8 +177,26 @@
                         ["(->> 1 (some-> eval))" 'eval]
                         ["(cond-> 1 (eval 2) inc)" 'eval]
                         ["(as-> 1 x (eval x))" 'eval]
-                        ["(let [while inc] (-> true clojure.core/while (eval)))" 'eval]
-                        ["(->)" '->] ["(cond-> 1 true)" 'cond->]]]
+                        ["(let [while inc] (-> true clojure.core/while (eval)))" 'while]
+                        ["(->)" '->] ["(cond-> 1 true)" 'cond->]
+                        ;; A local may not take the name of a macro or special
+                        ;; form that check or add-checkpoints handles by name.
+                        ["(let [case (fn [& xs] 1)] (case 0 (loop [] (recur)) 1))" 'case]
+                        ["(let [while +] (while 1 2))" 'while]
+                        ["(let [dotimes (fn [& xs] xs)] (dotimes [i 1] i))" 'dotimes]
+                        ["(let [-> +] (-> 1 inc))" '->]
+                        ["(let [. identity] .)" '.]
+                        ["(let [while inc] (-> 1 while))" 'while]
+                        ["(fn [case] case)" 'case] ["(fn loop [] 1)" 'loop]
+                        ["(letfn [(for [] 1)] (for))" 'for]
+                        ["(loop [doseq 1] doseq)" 'doseq] ["(for [while [1]] while)" 'while]
+                        ["(doseq [case [1]] case)" 'case] ["(dotimes [for 1] for)" 'for]
+                        ["(doseq [x [1] :let [letfn 1]] x)" 'letfn]
+                        ["(as-> 1 case case)" 'case] ["(try 1 (catch :all case case))" 'case]
+                        ["(let [{:keys [loop]} {}] loop)" 'loop] ["(let [[a & when] [1]] a)" 'when]
+                        ["(let [{:as letfn} {}] 1)" 'letfn] ["(let [{while :a} {}] 1)" 'while]
+                        ["(let [recur 1] recur)" 'recur] ["(let [some-> 1] 1)" 'some->]
+                        ["(if-let [quote 1] 1 2)" 'quote] ["(when-let [fn 1] 1)" 'fn]]]
       (is (= sym (:symbol (reval/check (read-string code)))) code))))
 
 (deftest threading-macros-keep-clojure-semantics

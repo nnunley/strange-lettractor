@@ -13,9 +13,10 @@
    - A symbol is a local (bound by fn, let, loop, letfn, the binding macros,
      catch or destructuring, and only inside the scope that binds it), an
      allowlisted name, or a violation. A qualified symbol is never a local.
-   - Special forms are recognised in operator position even when a local has
-     the same name, as the compiler does; allowlisted macros only when no
-     local shadows them.
+   - No local may take the name of an allowlisted macro, a special form or
+     `.` (reserved-names): check and add-checkpoints recognise those by
+     name, so a local shadowing one would make them disagree with each other
+     and with the compiler. Binding one is a violation naming the symbol.
    - Quoted forms and case test constants are data.
    - Keywords, strings, numbers, characters, regexes, booleans and nil are
      literals and always allowed.
@@ -180,12 +181,24 @@
 
 (defn- walk-all [forms locals found] (mapv #(walk % locals found) forms))
 
+(def ^:private reserved-names
+  "Names no local may take: every allowlisted macro and special form, which
+   walk, expand-threading and checkpoints handle by name, and `.`."
+  (into (conj special-forms '.) core-macros))
+
 (defn- local-name?
   "True for a symbol a binding form may introduce: an unqualified one that is
-   not interop-shaped. let-go applies dot sugar (.method, Name.) before it
-   looks up locals, so a local named like interop would still be interop."
+   neither interop-shaped nor reserved. let-go applies dot sugar (.method,
+   Name.) before it looks up locals, so a local named like interop would
+   still be interop."
   [x]
-  (and (symbol? x) (nil? (namespace x)) (not (interop-symbol? x))))
+  (and (symbol? x) (nil? (namespace x)) (not (interop-symbol? x))
+       (not (contains? reserved-names x))))
+
+(defn- reserved-violation
+  "The violation for binding a reserved name."
+  [sym]
+  (violation sym "names a macro or special form, so it cannot be bound as a local"))
 
 (defn- bind-names
   "Symbols named by a :keys/:strs/:syms vector entry."
@@ -202,7 +215,10 @@
   (cond
     (symbol? pat)
     (if-not (local-name? pat)
-      (do (fail! found (violation pat "cannot be bound as a local")) [pat locals])
+      (do (fail! found (if (contains? reserved-names pat)
+                         (reserved-violation pat)
+                         (violation pat "cannot be bound as a local")))
+          [pat locals])
       [pat (conj locals pat)])
 
     (vector? pat)
@@ -222,7 +238,9 @@
           (and (keyword? k) (contains? #{"keys" "strs" "syms"} (name k)) (vector? v))
           (let [names (mapcat bind-names v)]
             (doseq [n names :when (not (local-name? n))]
-              (fail! found (violation n "cannot be bound as a local")))
+              (fail! found (if (contains? reserved-names n)
+                             (reserved-violation n)
+                             (violation n "cannot be bound as a local"))))
             [(assoc out k v) (into ls names)])
           (= :as k) (let [[v' ls'] (pattern v outer ls found)] [(assoc out k v') ls'])
           (= :or k) [(assoc out k (if (map? v)
@@ -273,6 +291,8 @@
         locals (into locals fname)
         more (if fname (rest more) more)]
     (cond
+      (and fname (contains? reserved-names (first fname)))
+      (fail! found (reserved-violation (first fname)))
       (and fname (not (local-name? (first fname))))
       (fail! found (violation (first fname) "cannot name a fn"))
       (vector? (first more)) (apply list head (concat fname (fn-arity more locals found)))
@@ -374,11 +394,15 @@
       letfn
       (let [specs (first args)
             ls (into locals (keep #(when (seq? %) (first %)) specs))]
-        (if (and (vector? specs) (every? #(and (seq? %) (local-name? (first %))) specs))
-          (apply list head
-                 (mapv #(rest (walk-fn 'fn (cons 'fn %) ls found)) specs)
-                 (walk-all (rest args) ls found))
-          (fail! found (violation 'letfn "needs a vector of (name [params] body) specs"))))
+        (if-let [r (when (vector? specs)
+                     (some #(when (and (seq? %) (contains? reserved-names (first %))) (first %))
+                           specs))]
+          (fail! found (reserved-violation r))
+          (if (and (vector? specs) (every? #(and (seq? %) (local-name? (first %))) specs))
+            (apply list head
+                   (mapv #(rest (walk-fn 'fn (cons 'fn %) ls found)) specs)
+                   (walk-all (rest args) ls found))
+            (fail! found (violation 'letfn "needs a vector of (name [params] body) specs")))))
       case
       (let [[e & clauses] args
             pairs (partition 2 clauses)
@@ -395,6 +419,8 @@
                          (cond
                            (not (contains? #{:all :errors} cls))
                            (fail! found (violation cls "is not a catch class model code can use; write (catch :all e ...) or (catch :errors e ...)"))
+                           (contains? reserved-names sym)
+                           (fail! found (reserved-violation sym))
                            (not (local-name? sym))
                            (fail! found (violation 'catch "needs a local name"))
                            :else (apply list 'catch cls sym (walk-all body (conj locals sym) found))))
