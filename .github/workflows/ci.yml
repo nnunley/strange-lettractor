@@ -38,6 +38,13 @@ jobs:
       - name: Install Graphviz (Linux)
         if: runner.os == 'Linux'
         run: |
+          # The runner image enables packages.microsoft.com, whose
+          # intermittent 403s make apt-get update exit 100. This job installs
+          # nothing from it, so drop it before updating.
+          for list in $(grep -rl packages.microsoft.com /etc/apt/sources.list.d/ || true); do
+            echo "Disabling $list"
+            sudo rm -f "$list"
+          done
           sudo apt-get update
           sudo apt-get install --yes graphviz
       - name: Install Graphviz (macOS)
