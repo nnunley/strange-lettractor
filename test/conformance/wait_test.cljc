@@ -62,3 +62,31 @@
     (wait/close! ch)
     (is (nil? (wait/poll! ch))))
   (is (some? (wait/chan))))
+
+(deftest put-and-take-round-trip
+  (let [ch (wait/chan 1)]
+    (wait/put!! ch :v)
+    (is (= :v (wait/take!! ch))))
+  (let [ch (wait/chan) got (promise)]
+    (scope/future (deliver got (wait/take!! ch)))
+    (wait/put!! ch :handoff)
+    (is (= :handoff (wait/deref got 3000 :none)) "an unbuffered put meets a blocked take")))
+
+(deftest take-on-closed-channel-returns-nil
+  (let [ch (wait/chan 1)]
+    (wait/put!! ch :last)
+    (wait/close! ch)
+    (is (= :last (wait/take!! ch)) "buffered values drain after close")
+    (is (nil? (wait/take!! ch)))
+    (is (false? (wait/put!! ch :late)) "a put on a closed channel is refused")))
+
+(deftest cancelled-put-and-take-throw-cancelled
+  ;; Pinned let-go behaviour (probed): unlike alts!, a blocked put!!/take!! of
+  ;; a cancelled caller throws Cancelled (catchable as :cancelled).
+  (doseq [[label f] [[:take #(wait/take!! (wait/chan))]
+                     [:put #(wait/put!! (wait/chan) :v)]]]
+    (let [r (in-cancelled-scope
+              (fn []
+                (elapsed-ms #(err/try* (f) :returned (catch :cancelled _ :cancelled)))))]
+      (is (= :cancelled (first r)) (str label " threw Cancelled"))
+      (is (< (second r) 1000) (str label " woke on cancellation")))))
