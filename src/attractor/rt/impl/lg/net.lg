@@ -1,0 +1,131 @@
+(ns attractor.rt.impl.lg.net
+  "let-go implementation behind attractor.rt.net: let-go's native net
+   namespace, called through its vars so tests that redefine them still
+   intercept them.
+
+   A connection from dial or accept is a map holding the native connection
+   and the bytes a bencode read took from it but did not use. read! returns
+   those first, so raw and bencode reads can be mixed. The native net has no
+   read deadline, so a timed read runs the native read! in a task and waits
+   for it up to the deadline; on timeout the task is kept and the next read
+   collects its bytes, so no unread byte is lost. Closing the connection ends that
+   task. One reader per connection at a time."
+  (:refer-clojure :exclude [read! write! close!])
+  (:require [clojure.core :as core]
+            [clojure.string :as str]
+            [io :as io]
+            [net :as net]
+            [attractor.rt.text :as text]
+            [attractor.rt.wait :as wait]))
+
+(def id :lg)
+
+(def ^:private chunk-size 65536)
+
+(defn- native-of [x] (if (map? x) (::native x) x))
+
+(defn- connection [native]
+  {::native native
+   ;; :buffer holds :count unread bytes; :pending is a task running a native
+   ;; read! whose result has not been collected yet.
+   ::state (atom {:buffer (io/buffer) :count 0 :pending nil})})
+
+(defn listen [host port] (net/listen host port))
+(defn local-address [listener] (net/local-address listener))
+(defn accept [listener] (connection (net/accept listener)))
+(defn dial [host port] (connection (net/dial host port)))
+(defn close! [x] (net/close! (native-of x)))
+(defn write! [conn data] (net/write! (native-of conn) data))
+
+(defn- take-buffered!
+  "Up to n bytes from the connection's buffer, or nil when it is empty."
+  [state n]
+  (let [{:keys [buffer count]} @state]
+    (when (pos? count)
+      (let [k (min n count) out (byte-array k)]
+        (.Read buffer out)
+        (swap! state update :count - k)
+        out))))
+
+(defn- collect!
+  "Stores a native read result in the buffer; returns false at end of input.
+   A native error is rethrown."
+  [state [kind value]]
+  (swap! state assoc :pending nil)
+  (cond (= :error kind) (throw value)
+        (nil? value) false
+        :else (do (.Write (:buffer @state) value)
+                  (swap! state update :count + (count value))
+                  true)))
+
+(defn- native-read [native]
+  (try [:value (net/read! native chunk-size)]
+       (catch Object e [:error e])))
+
+(defn- fill!
+  "Reads more bytes into the buffer. deadline is epoch ms or nil (block).
+   Returns false at end of input; throws ::timeout data past the deadline."
+  [conn deadline]
+  (let [state (::state conn)]
+    (if (and (nil? deadline) (nil? (:pending @state)))
+      (collect! state (native-read (::native conn)))
+      (let [task (or (:pending @state)
+                     (let [t (core/future (native-read (::native conn)))]
+                       (swap! state assoc :pending t)
+                       t))
+            result (if deadline
+                     (wait/deref task (max 0 (- deadline (text/now-ms))) ::timeout)
+                     (deref task))]
+        (if (= ::timeout result)
+          (throw (ex-info "timeout" {::timeout true}))
+          (collect! state result))))))
+
+(defn read!
+  "A byte array of at most n bytes, or nil at end of input."
+  [conn n]
+  (if-not (map? conn)
+    (net/read! conn n)
+    (let [state (::state conn)]
+      (or (take-buffered! state n)
+          (when (fill! conn nil) (take-buffered! state n))))))
+
+(defn- bencode-message
+  "The native error message, renamed from net/read! to bencode/read!."
+  [e]
+  (let [message (str (ex-message e))]
+    (if (str/starts-with? message "net/read!: ")
+      (str "bencode/read!: " (subs message (count "net/read!: ")))
+      message)))
+
+(defn byte-source
+  "A source for attractor.rt.impl.portable.bencode over conn. timeout-ms
+   (or nil: no limit) bounds the whole message, as the native's read
+   deadline did."
+  [conn timeout-ms]
+  (let [state (::state conn)
+        deadline (when timeout-ms (+ (text/now-ms) timeout-ms))
+        more! (fn []
+                (try (fill! conn deadline)
+                     (catch Object e
+                       (if (::timeout (ex-data e))
+                         (throw (ex-info (str "bencode/read! timeout after " timeout-ms "ms") {}))
+                         (throw (ex-info (bencode-message e) (or (ex-data e) {}) e))))))]
+    {:byte (fn []
+             (when (or (pos? (:count @state)) (more!))
+               (bit-and (first (take-buffered! state 1)) 255)))
+     :bytes (fn [n]
+              (loop []
+                (if (and (< (:count @state) n) (more!))
+                  (recur)
+                  (or (take-buffered! state n) (byte-array 0)))))}))
+
+(defn write-message!
+  "Writes the encoded message in one native write; errors name bencode/write!."
+  [conn encoded]
+  (try (net/write! (native-of conn) encoded)
+       (catch Object e
+         (let [message (str (ex-message e))]
+           (throw (ex-info (if (str/starts-with? message "net/write!: ")
+                             (str "bencode/write!: " (subs message (count "net/write!: ")))
+                             message)
+                           (or (ex-data e) {}) e))))))
