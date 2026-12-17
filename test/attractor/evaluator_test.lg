@@ -139,3 +139,26 @@
     (harness/apply-edit! h {:kind "tool" :id "shell" :action "create" :content "(fn [args env] 42)"})
     (is (some? (err/try* (eval/load-harness-tools! registry h) nil (catch :all e e))))
     (is (= host (profiles/registry-get registry "shell")))))
+
+(deftest persisted-tool-outside-the-subset-does-not-block-loading
+  (let [h (harness/make-harness) registry (profiles/make-tool-registry)]
+    (harness/apply-edit! h {:kind "tool" :id "good" :action "create" :content "(fn [args env] 42)"})
+    (harness/apply-edit! h {:kind "tool" :id "legacy" :action "create"
+                            :content "(fn [args env] (os/sh \"ls\"))"})
+    (is (= 2 (eval/load-harness-tools! registry h)))
+    (is (= 42 ((:executor (profiles/registry-get registry "good")) {} {})))
+    (is (str/includes? ((:executor (profiles/registry-get registry "legacy")) {} {})
+                       "Evaluation Error [subset-violation]: `os/sh`"))
+    (testing "later transactions recompile the stub instead of failing"
+      (is (str/includes? (eval/define-tool! registry h "other" "d" {} "(fn [args env] 7)")
+                         "Defined and registered dynamic tool: other"))
+      (is (= 7 ((:executor (profiles/registry-get registry "other")) {} {}))))
+    (testing "a new or changed definition outside the subset is still rejected"
+      (is (some? (err/try* (eval/define-tool! registry h "bad" "d" {} "(fn [args env] (os/sh \"x\"))")
+                           nil (catch :all e e))))
+      (is (nil? (profiles/registry-get registry "bad")))
+      (is (some? (err/try* (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] (eval 1))")
+                           nil (catch :all e e)))))
+    (testing "the model can repair the stub"
+      (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] :fixed)")
+      (is (= :fixed ((:executor (profiles/registry-get registry "legacy")) {} {}))))))

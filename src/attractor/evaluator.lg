@@ -119,11 +119,33 @@
                    (:output res)
                    (str "Evaluation Error [" (name (or (:category res) :error)) "]: " (:error res)))))})
 
-(defn- compile-entries [entries h registry]
+(defn- subset-stub
+  "A tool for a persisted entry whose code is outside the subset: it stays
+   registered, so the session starts and the model can repair it with
+   define_tool or edit_harness, and every call reports the violation."
+  [id description parameters content violation]
+  {:definition {:name (str id) :description (str (or description id))
+                :parameters (parse-schema parameters)}
+   :code content
+   :executor (fn [_ _] (str "Evaluation Error [subset-violation]: " (:message violation)))})
+
+(defn- compile-entries
+  "Compiled tools for ledger entries. An entry equal to its counterpart in
+   `persisted` was accepted before the subset existed or before this session;
+   if it is outside the subset it becomes a stub instead of failing the whole
+   load. A new or changed entry outside the subset still throws."
+  [entries h registry persisted]
   (into {} (map (fn [[id entry]]
-                 (let [tool (make-dynamic-tool id
-                              (or (get-in entry [:arguments :description]) (:title entry))
-                              (get-in entry [:arguments :parameters]) (:content entry))
+                 (let [description (or (get-in entry [:arguments :description]) (:title entry))
+                       parameters (get-in entry [:arguments :parameters])
+                       tool (err/try*
+                              (make-dynamic-tool id description parameters (:content entry))
+                              (catch :all e
+                                (let [v (ex-data e)]
+                                  (if (and (= :subset-violation (:category v))
+                                           (= entry (get persisted id)))
+                                    (subset-stub id description parameters (:content entry) v)
+                                    (throw e)))))
                        execute (:executor tool)]
                    [id (assoc tool :harness_owner h
                          :executor (fn [args env]
@@ -135,7 +157,8 @@
   "Restore and bind a registry to validated ledger transactions. Invalid entries fail visibly."
   [registry h]
   (when (and registry h)
-    (let [compiled (compile-entries (get-in @h [:entries :tool] {}) h registry)]
+    (let [persisted (get-in @h [:entries :tool] {})
+          compiled (compile-entries persisted h registry persisted)]
       (when-not (contains? (:preparers (meta h)) registry)
         (doseq [id (keys compiled)]
           (when (and (contains? @registry id) (not (identical? h (:harness_owner (get @registry id)))))
@@ -144,7 +167,7 @@
       (harness/attach! h registry
         (fn [before after]
           (let [old-tools (get-in before [:entries :tool] {})
-                tools (compile-entries (get-in after [:entries :tool] {}) h registry)]
+                tools (compile-entries (get-in after [:entries :tool] {}) h registry old-tools)]
             (doseq [id (keys tools)]
               (when (and (get @registry id) (not (contains? old-tools id)))
                 (throw (ex-info "Harness tool cannot replace host tool" {:category :harness-tool-collision :id id}))))

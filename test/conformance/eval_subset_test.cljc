@@ -118,7 +118,8 @@
 (deftest checkpoints-make-loops-cancellable
   (doseq [loop-code ["(loop [] (recur))" "(while true)" "(dotimes [_ 1000000000])"
                      "(doseq [_ (range)])" "((fn spin [] (spin)))"
-                     "(dorun (for [x (range) :when false] x))"]]
+                     "(dorun (for [x (range) :when false] x))" "(-> true while)"
+                     "(-> (doseq [_ (range)]) identity)"]]
     (let [[outcome ms] (stop-ms (str "(deliver (:started env) true) " loop-code))]
       (is (= :stopped outcome) loop-code)
       (is (< ms 200) (str loop-code " stopped " ms " ms after close!")))))
@@ -131,7 +132,8 @@
                   "(let [{eval :a} {}] (eval))" "(let [{:keys [eval]} {}] (eval))"
                   "(let [{:strs [eval]} {}] eval)" "(clojure.core/let [x 1] x)"
                   "(attractor.rt.json/read \"1\")" "#(+ % 1)" "(fn [x] (x))" "(symbol \"eval\")"
-                  "(try 1 (catch :errors e 2) (finally 3))"]]
+                  "(try 1 (catch :errors e 2) (finally 3))"
+                  "(->> (for [x [1 2]] x) (into []))" "(let [while inc] (-> 1 while))"]]
       (is (nil? (reval/check (read-string code))) code)))
   (testing "rejected: the first symbol outside the subset"
     (doseq [[code sym] [["(fn [] (eval 1))" 'eval]
@@ -157,7 +159,17 @@
                         ["(let [{:as os/sh} {}] (os/sh))" 'os/sh]
                         ["(fn os/sh [] (os/sh))" 'os/sh]
                         ["(letfn [(os/sh [] 1)] (os/sh))" 'letfn]
-                        ["(as-> 1 os/sh (os/sh))" 'as->]]]
+                        ["(as-> 1 os/sh (os/sh))" 'as->]
+                        ["(let [.toUpperCase identity] (.toUpperCase \"a\"))" '.toUpperCase]
+                        ["((fn [.toUpperCase] (.toUpperCase \"a\")) identity)" '.toUpperCase]
+                        ["(let [Object. identity] (Object.))" 'Object.]
+                        ["(let [{:keys [.toUpperCase]} {}] 1)" '.toUpperCase]
+                        ["(fn .f [] 1)" '.f]
+                        ["(-> true while)" 'while]
+                        ["(-> true (while))" 'while]
+                        ["(-> true (-> while))" '->]
+                        ["(-> [x [1]] doseq)" 'doseq]
+                        ["(-> [_ 10] dotimes)" 'dotimes]]]
       (is (= sym (:symbol (reval/check (read-string code)))) code))))
 
 (deftest evaluation-is-independent-of-the-current-namespace

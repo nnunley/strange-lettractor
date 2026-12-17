@@ -181,9 +181,11 @@
 (defn- walk-all [forms locals found] (mapv #(walk % locals found) forms))
 
 (defn- local-name?
-  "True for a symbol a binding form may introduce: an unqualified one."
+  "True for a symbol a binding form may introduce: an unqualified one that is
+   not interop-shaped. let-go applies dot sugar (.method, Name.) before it
+   looks up locals, so a local named like interop would still be interop."
   [x]
-  (and (symbol? x) (nil? (namespace x))))
+  (and (symbol? x) (nil? (namespace x)) (not (interop-symbol? x))))
 
 (defn- bind-names
   "Symbols named by a :keys/:strs/:syms vector entry."
@@ -199,7 +201,7 @@
   [pat outer locals found]
   (cond
     (symbol? pat)
-    (if (namespace pat)
+    (if-not (local-name? pat)
       (do (fail! found (violation pat "cannot be bound as a local")) [pat locals])
       [pat (conj locals pat)])
 
@@ -218,7 +220,10 @@
       (fn [[out ls] [k v]]
         (cond
           (and (keyword? k) (contains? #{"keys" "strs" "syms"} (name k)) (vector? v))
-          [(assoc out k v) (into ls (mapcat bind-names v))]
+          (let [names (mapcat bind-names v)]
+            (doseq [n names :when (not (local-name? n))]
+              (fail! found (violation n "cannot be bound as a local")))
+            [(assoc out k v) (into ls names)])
           (= :as k) (let [[v' ls'] (pattern v outer ls found)] [(assoc out k v') ls'])
           (= :or k) [(assoc out k (if (map? v)
                                     (zipmap (keys v) (walk-all (vals v) outer found))
@@ -277,7 +282,9 @@
 (def ^:private data-position-heads
   "Forms with positions that are not expressions; nothing may be threaded into them."
   '#{quote fn fn* let let* loop loop* letfn case try catch finally if-let when-let
-     if-some when-some when-first doseq dotimes for as-> recur})
+     if-some when-some when-first doseq dotimes for while as-> recur})
+
+(def ^:private threading-heads '#{-> ->> some-> some->> cond-> cond->>})
 
 (defn- walk-special
   "Walks a form whose operator is the clojure.core name `op`, written `head`."
@@ -337,17 +344,22 @@
                        :else (walk f locals found))))
                  args))
       (-> ->> some-> some->> cond-> cond->>)
-      (do (doseq [step args
-                  :let [h (when (seq? step) (core-name (first step)))]
-                  :when (and h (not (contains? locals h)) (contains? data-position-heads h))]
+      ;; A step is threaded into: its head (or the bare symbol) must not be a
+      ;; form with data or binding positions, a looping macro or another
+      ;; threading macro, since threading would build one whose loop or data
+      ;; position this walk and add-checkpoints never saw.
+      (do (doseq [step (rest args)
+                  :let [h (core-name (if (seq? step) (first step) step))]
+                  :when (and h (not (contains? locals h))
+                             (or (contains? data-position-heads h) (contains? threading-heads h)))]
             (fail! found (violation h (str "cannot be a step of " op))))
-          (apply list head
+          (apply list head (walk (first args) locals found)
                  (map (fn [step]
                         (if (and (seq? step) (seq step))
                           (apply list (walk (first step) locals found)
                                  (walk-all (rest step) locals found))
                           (walk step locals found)))
-                      args))))))
+                      (rest args)))))))
 
 (def ^:private walked-specially
   '#{quote fn fn* let let* loop loop* when-let when-some when-first if-let if-some
@@ -373,7 +385,7 @@
             op (core-name head)
             local? (and (symbol? head) (nil? (namespace head)) (contains? locals head))]
         (cond
-          (contains? forbidden-specials head)
+          (or (contains? forbidden-specials head) (and (symbol? head) (interop-symbol? head)))
           (fail! found (violation head (reason head)))
           (and op (contains? '#{quote fn* let* loop* try} op) (nil? (namespace head)))
           (walk-special op head form locals found)
@@ -482,11 +494,12 @@
                                         (cons (list check-sym) (body 1)))))
           (-> ->> some-> some->> cond-> cond->>)
           (checked check-sym
-                   (apply list head (map (fn [step]
-                                           (if (and (seq? step) (seq step))
-                                             (apply list (first step) (map walk (rest step)))
-                                             (walk step)))
-                                         args)))
+                   (apply list head (walk (first args))
+                          (map (fn [step]
+                                 (if (and (seq? step) (seq step))
+                                   (apply list (first step) (map walk (rest step)))
+                                   (walk step)))
+                               (rest args))))
           (let [walked (apply list (map walk form))]
             (if (contains? unwrapped op) walked (checked check-sym walked)))))
       :else form)))
