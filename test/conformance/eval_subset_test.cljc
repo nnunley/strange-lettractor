@@ -83,8 +83,8 @@
   (is (nil? (reval/check (read-string "(re-find #\"a+\" \"caab\")"))))
   (is (= 'os/sh (:symbol (reval/check (read-string "^{:x (os/sh)} [1]"))))
       "metadata on a collection literal is evaluated, so it is checked")
-  (is (= 'case (:symbol (reval/check '(-> 1 (case 2 eval)))))
-      "threading into a form with data positions is rejected"))
+  (is (= 'eval (:symbol (reval/check '(-> 1 (case 2 eval)))))
+      "threading is expanded before checking, so a threaded case result is code"))
 
 (deftest every-allowlisted-symbol-resolves
   (doseq [sym (reval/allowed-symbols)
@@ -119,7 +119,12 @@
   (doseq [loop-code ["(loop [] (recur))" "(while true)" "(dotimes [_ 1000000000])"
                      "(doseq [_ (range)])" "((fn spin [] (spin)))"
                      "(dorun (for [x (range) :when false] x))" "(-> true while)"
-                     "(-> (doseq [_ (range)]) identity)"]]
+                     "(-> (doseq [_ (range)]) identity)"
+                     "(let [while inc] (-> true clojure.core/while))"
+                     "(let [while inc] (-> true (clojure.core/while)))"
+                     "(let [doseq inc x 1] (-> [x (range)] clojure.core/doseq))"
+                     "(-> 1 ((fn [_] (loop [] (recur)))))"
+                     "(cond-> 1 ((fn [] (loop [] (recur)))) inc)"]]
     (let [[outcome ms] (stop-ms (str "(deliver (:started env) true) " loop-code))]
       (is (= :stopped outcome) loop-code)
       (is (< ms 200) (str loop-code " stopped " ms " ms after close!")))))
@@ -133,7 +138,8 @@
                   "(let [{:strs [eval]} {}] eval)" "(clojure.core/let [x 1] x)"
                   "(attractor.rt.json/read \"1\")" "#(+ % 1)" "(fn [x] (x))" "(symbol \"eval\")"
                   "(try 1 (catch :errors e 2) (finally 3))"
-                  "(->> (for [x [1 2]] x) (into []))" "(let [while inc] (-> 1 while))"]]
+                  "(->> (for [x [1 2]] x) (into []))" "(let [while inc] (-> 1 while))"
+                  "(-> true while)" "(-> [x [1]] doseq)" "(cond-> 1 (let [a true] a) inc)"]]
       (is (nil? (reval/check (read-string code))) code)))
   (testing "rejected: the first symbol outside the subset"
     (doseq [[code sym] [["(fn [] (eval 1))" 'eval]
@@ -159,18 +165,38 @@
                         ["(let [{:as os/sh} {}] (os/sh))" 'os/sh]
                         ["(fn os/sh [] (os/sh))" 'os/sh]
                         ["(letfn [(os/sh [] 1)] (os/sh))" 'letfn]
-                        ["(as-> 1 os/sh (os/sh))" 'as->]
+                        ["(as-> 1 os/sh (os/sh))" 'os/sh]
                         ["(let [.toUpperCase identity] (.toUpperCase \"a\"))" '.toUpperCase]
                         ["((fn [.toUpperCase] (.toUpperCase \"a\")) identity)" '.toUpperCase]
                         ["(let [Object. identity] (Object.))" 'Object.]
                         ["(let [{:keys [.toUpperCase]} {}] 1)" '.toUpperCase]
                         ["(fn .f [] 1)" '.f]
-                        ["(-> true while)" 'while]
-                        ["(-> true (while))" 'while]
-                        ["(-> true (-> while))" '->]
-                        ["(-> [x [1]] doseq)" 'doseq]
-                        ["(-> [_ 10] dotimes)" 'dotimes]]]
+                        ["(-> 1 (case 2 eval))" 'eval]
+                        ["(->> 1 (some-> eval))" 'eval]
+                        ["(cond-> 1 (eval 2) inc)" 'eval]
+                        ["(as-> 1 x (eval x))" 'eval]
+                        ["(let [while inc] (-> true clojure.core/while (eval)))" 'eval]
+                        ["(->)" '->] ["(cond-> 1 true)" 'cond->]]]
       (is (= sym (:symbol (reval/check (read-string code)))) code))))
+
+(deftest threading-macros-keep-clojure-semantics
+  (doseq [[code expected]
+          [["(-> {} (assoc :a 1) (update :a inc))" {:a 2}]
+           ["(->> [1 2 3] (map inc) (filter odd?))" [3]]
+           ["(-> {:a {:b 1}} :a :b inc)" 2]
+           ["(some-> {:a 1} :a inc)" 2]
+           ["(some-> {:a 1} :b inc)" nil]
+           ["(some->> [1 2] (map inc) seq vec)" [2 3]]
+           ["(cond-> 1 true inc false dec)" 2]
+           ["(cond->> [1 2] true (map inc))" [2 3]]
+           ["(-> 1 (#(+ % 1)))" 2]
+           ["(let [f inc] (-> 1 f))" 2]
+           ["(as-> 1 x (inc x) (* x 2))" 4]
+           ["(->> (for [x [1 2]] x) (into []))" [1 2]]
+           ["(cond-> 1 (let [a true] a) inc)" 2]
+           ["(-> 5 (- 1) (->> (- 10)))" 6]]]
+    (is (nil? (reval/check (read-string code))) code)
+    (is (= expected (reval/eval-subset code {})) code)))
 
 (deftest evaluation-is-independent-of-the-current-namespace
   ;; eval-subset evaluates qualified forms, so it needs neither the current

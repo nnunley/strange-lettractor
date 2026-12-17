@@ -20,9 +20,9 @@
    - Keywords, strings, numbers, characters, regexes, booleans and nil are
      literals and always allowed.
    - Metadata on a vector, map or set literal is evaluated, so it is checked.
-   - Threading a value into a form whose positions are not all expressions
-     (fn, let, case, quote, ...) is rejected, since threading would move a
-     data position onto code.")
+   - Threading macros (-> ->> some-> some->> cond-> cond->> as->) are
+     expanded into nested calls and lets first (expand-threading), so check,
+     qualify and add-checkpoints see only ordinary forms.")
 
 ;; Allowlisted macros. Each one's let-go expansion was macroexpanded on the
 ;; pinned runtime and uses only special forms, allowlisted functions and
@@ -279,12 +279,75 @@
       (every? seq? more) (apply list head (concat fname (map #(fn-arity % locals found) more)))
       :else (fail! found (violation 'fn "needs a parameter vector")))))
 
-(def ^:private data-position-heads
-  "Forms with positions that are not expressions; nothing may be threaded into them."
-  '#{quote fn fn* let let* loop loop* letfn case try catch finally if-let when-let
-     if-some when-some when-first doseq dotimes for while as-> recur})
+(def ^:private threading-heads
+  "Threading macros. expand-threading rewrites them into ordinary nested forms
+   before checking or checkpointing, so the walker never sees a step."
+  '#{-> ->> some-> some->> cond-> cond->> as->})
 
-(def ^:private threading-heads '#{-> ->> some-> some->> cond-> cond->>})
+(defn- thread
+  "step with x threaded in: as the first argument, or the last when last?;
+   a step that is not a list becomes (step x)."
+  [x step last?]
+  (if (seq? step)
+    (if last?
+      (apply list (concat step [x]))
+      (apply list (first step) x (rest step)))
+    (list step x)))
+
+(defn- expand-thread
+  "The expansion of a threading form (op is its clojure.core name), with
+   Clojure's semantics, or nil when the form is malformed."
+  [op args]
+  (let [[x & steps] args
+        last? (contains? '#{->> some->> cond->>} op)
+        g (gensym "thread__")]
+    (when (seq args)
+      (case op
+        (-> ->>) (reduce #(thread %1 %2 last?) x steps)
+        (some-> some->>)
+        (list 'clojure.core/let
+              (into [g x] (mapcat (fn [step]
+                                    [g (list 'if (list 'clojure.core/nil? g) nil (thread g step last?))])
+                                  steps))
+              g)
+        (cond-> cond->>)
+        (when (even? (count steps))
+          (list 'clojure.core/let
+                (into [g x] (mapcat (fn [[test step]] [g (list 'if test (thread g step last?) g)])
+                                    (partition 2 steps)))
+                g))
+        as->
+        (when (seq steps)
+          (let [[nm & forms] steps]
+            (list 'clojure.core/let (into [nm x] (mapcat (fn [f] [nm f]) forms)) nm)))))))
+
+(defn expand-threading
+  "form with every threading macro (-> ->> some-> some->> cond-> cond->>
+   as->) expanded into nested calls and lets, at any depth. Quoted forms and
+   case test constants are data and stay as they are; a malformed threading
+   form is left for the checker to reject."
+  [form]
+  (cond
+    (and (seq? form) (seq form))
+    (let [op (core-name (first form))]
+      (cond
+        (= 'quote op) form
+        (= 'case op)
+        (let [[head e & clauses] form
+              default (when (odd? (count clauses)) [(expand-threading (last clauses))])]
+          (apply list head (expand-threading e)
+                 (concat (mapcat (fn [[t r]] [t (expand-threading r)]) (partition 2 clauses))
+                         default)))
+        (contains? threading-heads op)
+        (if-let [e (expand-thread op (rest form))]
+          (expand-threading e)
+          (apply list (map expand-threading form)))
+        :else (apply list (map expand-threading form))))
+    (vector? form) (with-meta (mapv expand-threading form) (meta form))
+    (map? form) (with-meta (into {} (map (fn [[k v]] [(expand-threading k) (expand-threading v)]) form))
+                  (meta form))
+    (set? form) (with-meta (set (map expand-threading form)) (meta form))
+    :else form))
 
 (defn- walk-special
   "Walks a form whose operator is the clojure.core name `op`, written `head`."
@@ -316,11 +379,6 @@
                  (mapv #(rest (walk-fn 'fn (cons 'fn %) ls found)) specs)
                  (walk-all (rest args) ls found))
           (fail! found (violation 'letfn "needs a vector of (name [params] body) specs"))))
-      as->
-      (let [[e nm & steps] args]
-        (if (local-name? nm)
-          (apply list head (walk e locals found) nm (walk-all steps (conj locals nm) found))
-          (fail! found (violation 'as-> "needs a name symbol"))))
       case
       (let [[e & clauses] args
             pairs (partition 2 clauses)
@@ -342,28 +400,11 @@
                            :else (apply list 'catch cls sym (walk-all body (conj locals sym) found))))
                        (= 'finally h) (apply list 'finally (walk-all (rest f) locals found))
                        :else (walk f locals found))))
-                 args))
-      (-> ->> some-> some->> cond-> cond->>)
-      ;; A step is threaded into: its head (or the bare symbol) must not be a
-      ;; form with data or binding positions, a looping macro or another
-      ;; threading macro, since threading would build one whose loop or data
-      ;; position this walk and add-checkpoints never saw.
-      (do (doseq [step (rest args)
-                  :let [h (core-name (if (seq? step) (first step) step))]
-                  :when (and h (not (contains? locals h))
-                             (or (contains? data-position-heads h) (contains? threading-heads h)))]
-            (fail! found (violation h (str "cannot be a step of " op))))
-          (apply list head (walk (first args) locals found)
-                 (map (fn [step]
-                        (if (and (seq? step) (seq step))
-                          (apply list (walk (first step) locals found)
-                                 (walk-all (rest step) locals found))
-                          (walk step locals found)))
-                      (rest args)))))))
+                 args)))))
 
 (def ^:private walked-specially
   '#{quote fn fn* let let* loop loop* when-let when-some when-first if-let if-some
-     doseq for dotimes letfn as-> case try -> ->> some-> some->> cond-> cond->>})
+     doseq for dotimes letfn case try})
 
 (defn- walk-meta [form locals found]
   (when-let [m (meta form)]
@@ -387,6 +428,8 @@
         (cond
           (or (contains? forbidden-specials head) (and (symbol? head) (interop-symbol? head)))
           (fail! found (violation head (reason head)))
+          (and op (not local?) (contains? threading-heads op))
+          (fail! found (violation head "needs a value and well-formed steps"))
           (and op (contains? '#{quote fn* let* loop* try} op) (nil? (namespace head)))
           (walk-special op head form locals found)
           (and op (not local?) (contains? walked-specially op))
@@ -402,7 +445,7 @@
   "[form' first-violation]. `allowed` names extra symbols that resolve to
    themselves, such as an inserted checkpoint function."
   [form allowed]
-  (let [found (atom nil) out (walk form (set allowed) found)]
+  (let [found (atom nil) out (walk (expand-threading form) (set allowed) found)]
     [out @found]))
 
 (defn check
@@ -423,7 +466,7 @@
 
 ;; Checkpoints
 
-(declare add-checkpoints)
+(declare checkpoints)
 
 (def ^:private unwrapped
   "Operators whose form is not wrapped in a checkpoint: today's special forms."
@@ -435,7 +478,7 @@
   (let [fname (when (symbol? (first more)) [(first more)])
         more (if fname (rest more) more)
         arity (fn [[params & body]]
-                (apply list params (list check-sym) (map #(add-checkpoints % check-sym) body)))]
+                (apply list params (list check-sym) (map #(checkpoints % check-sym) body)))]
     (if (vector? (first more))
       (apply list head (concat fname (arity more)))
       (apply list head (concat fname (map arity more))))))
@@ -446,17 +489,12 @@
   [bvec check-sym]
   (vec (mapcat (fn [[p v]]
                  (if (= :let p)
-                   [p (add-checkpoints v check-sym)]
-                   [p (checked check-sym (add-checkpoints v check-sym))]))
+                   [p (checkpoints v check-sym)]
+                   [p (checked check-sym (checkpoints v check-sym))]))
                (partition 2 bvec))))
 
-(defn add-checkpoints
-  "form with (check-sym) inserted at every recur, every fn entry and every
-   call head, as evaluator.lg did after macroexpansion; on raw forms the
-   looping macros (while, dotimes, doseq, for) also check once per
-   iteration, since their recur is hidden in the expansion."
-  [form check-sym]
-  (let [walk #(add-checkpoints % check-sym)]
+(defn- checkpoints [form check-sym]
+  (let [walk #(checkpoints % check-sym)]
     (cond
       (vector? form) (mapv walk form)
       (map? form) (into {} (map (fn [[k v]] [(walk k) (walk v)]) form))
@@ -492,14 +530,15 @@
                                       (if (= 'for op)
                                         [(checked check-sym (walk (second args)))]
                                         (cons (list check-sym) (body 1)))))
-          (-> ->> some-> some->> cond-> cond->>)
-          (checked check-sym
-                   (apply list head (walk (first args))
-                          (map (fn [step]
-                                 (if (and (seq? step) (seq step))
-                                   (apply list (first step) (map walk (rest step)))
-                                   (walk step)))
-                               (rest args))))
           (let [walked (apply list (map walk form))]
             (if (contains? unwrapped op) walked (checked check-sym walked)))))
       :else form)))
+
+(defn add-checkpoints
+  "form with (check-sym) inserted at every recur, every fn entry and every
+   call head, as evaluator.lg did after macroexpansion; on raw forms the
+   looping macros (while, dotimes, doseq, for) also check once per
+   iteration, since their recur is hidden in the expansion. Threading
+   macros are expanded first (expand-threading)."
+  [form check-sym]
+  (checkpoints (expand-threading form) check-sym))
