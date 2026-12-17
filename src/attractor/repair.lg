@@ -4,7 +4,7 @@
   (:require [clojure.core :as core] [clojure.string :as str] [clojure.edn :as edn]
             [attractor.ids :as ids] [attractor.llm :as llm]
             [attractor.harness :as harness] [attractor.operation-owner :as owner]
-            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.fs :as fs] [os :as os] [json :as json]
             [attractor.rt.error :as err]))
 
 (defn sanitize-incident
@@ -238,11 +238,11 @@ is a recovery suggestion, not permission to replay writes or other side effects.
         revision (git repository "rev-parse" "HEAD")
         directory (str repository "/attractor_runs/repairs")
         path (str directory "/index.edn") lock-path (str directory "/supervisor.lock")]
-    (io/mkdir directory)
+    (fs/mkdirs directory)
     (when-not (= 0 (:exit (os/sh "mkdir" lock-path)))
       (fail! (str "Repair supervisor already owns this repository, or a stale lock remains: " lock-path) :repair-in-use))
     (err/try*
-      (let [stored (when (io/file-exists? path) (edn/read-string (io/slurp path)))
+      (let [stored (when (fs/exists? path) (edn/read-string (fs/slurp path)))
             _ (when (and stored (or (not= 1 (:schema stored)) (not (map? (:records stored)))))
                 (fail! "Invalid repair ledger" :repair-ledger))
             records (into {} (map (fn [[id record]]

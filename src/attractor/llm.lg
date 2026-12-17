@@ -2,7 +2,7 @@
   (:require [attractor.ids :as ids] [clojure.string :as str]
             [clojure.core :as core]
             [json :as json]
-            [os :as os]
+            [attractor.rt.env :as env]
             [io :as io]
             [attractor.rt.math :as rmath]
             [http :as http]
@@ -14,7 +14,8 @@
             [attractor.schema.resources :as schema-resources]
             [attractor.operation-owner :as owner]
             [attractor.rt.error :as err]
-            [attractor.rt.text :as text]))
+            [attractor.rt.text :as text]
+            [attractor.rt.fs :as fs]))
 
 (defn- response-header [response header-name]
   (let [headers (or (:headers response) {})
@@ -404,7 +405,7 @@
 
 ;; Resolve and normalize OpenAI API endpoint URL
 (defn resolve-openai-url [base-url]
-  (let [env-url (let [u (os/getenv "OPENAI_BASE_URL")] (when-not (str/blank? u) u))
+  (let [env-url (let [u (env/getenv "OPENAI_BASE_URL")] (when-not (str/blank? u) u))
         b (str/trim (or (when-not (str/blank? base-url) base-url) env-url "https://api.openai.com/v1"))]
     (cond
       (str/ends-with? b "/responses") b
@@ -420,7 +421,7 @@
 
 ;; Resolve and normalize Anthropic API endpoint URL
 (defn resolve-anthropic-url [base-url]
-  (let [env-url (let [u (os/getenv "ANTHROPIC_BASE_URL")] (when-not (str/blank? u) u))
+  (let [env-url (let [u (env/getenv "ANTHROPIC_BASE_URL")] (when-not (str/blank? u) u))
         b (str/trim (or (when-not (str/blank? base-url) base-url) env-url "https://api.anthropic.com/v1"))]
     (cond
       (str/ends-with? b "/messages") b
@@ -480,7 +481,7 @@
 (defn- request-api-key [request positional-key env-name]
   (if (contains? request :api_key)
     (:api_key request)
-    (or positional-key (os/getenv env-name) "")))
+    (or positional-key (env/getenv env-name) "")))
 
 (defn- require-api-key! [provider key & [protocol]]
   (when (and (str/blank? key) (providers/credential-required? provider protocol))
@@ -553,7 +554,7 @@
 
 (defn- expand-local-path [path]
   (if (str/starts-with? path "~/")
-    (str (or (os/getenv "HOME") "") (subs path 1))
+    (str (or (env/getenv "HOME") "") (subs path 1))
     path))
 
 (defn- infer-media-type [location default-type]
@@ -586,7 +587,7 @@
                       {:category :invalid-request :content_kind data-key})))
     (if (local-file-url? url)
       (let [path (expand-local-path url)]
-        {:data (text/base64-encode (io/slurp path))
+        {:data (text/base64-encode (fs/slurp path))
          :media_type (or media-type (infer-media-type path default-type))})
       (if (some? url)
         {:url url
@@ -1250,7 +1251,7 @@
         ;; only mandatory when the real HTTP transport would be used.
         url (if (and (fn? (:transport request))
                      (str/blank? (or base-url (:base_url request)))
-                     (str/blank? (os/getenv "OPENAI_COMPAT_BASE_URL")))
+                     (str/blank? (env/getenv "OPENAI_COMPAT_BASE_URL")))
               "http://openai-compat.invalid/v1/chat/completions"
               (resolve-openai-compatible-url (or base-url (:base_url request)) provider))
         tools (mapv (fn [tool]
@@ -2073,7 +2074,7 @@
           ;; operation may invoke this immediately, or concurrently with finally.
           (when (fn? (:register_stream_close request))
             ((:register_stream_close request) close!))
-          (let [text (err/try* (io/slurp body) (catch :all _ nil))]
+          (let [text (err/try* (fs/slurp body) (catch :all _ nil))]
             ;; A broken body must not erase HTTP status/retry classification.
             (raise-provider-error! provider (assoc response :body text)))
           (finally (close!)))))))
@@ -2987,7 +2988,7 @@
 (defn- env-get [environment key]
   (if (map? environment)
     (get environment key)
-    (os/getenv key)))
+    (env/getenv key)))
 
 (defn- present-env [environment key]
   (let [value (env-get environment key)]

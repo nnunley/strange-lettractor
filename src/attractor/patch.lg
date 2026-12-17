@@ -1,7 +1,6 @@
 (ns attractor.patch
   (:require [clojure.string :as str]
-            [io :as io]
-            [os :as os]))
+            [attractor.rt.fs :as fs]))
 
 (defn- invalid-patch [message]
   (throw (ex-info (str "Invalid patch: " message)
@@ -271,11 +270,11 @@
 
 (defn apply-patch [working-dir patch]
   (apply-patch-with-files
-    {:file_exists (fn [path] (some? (os/stat (resolve-path working-dir path))))
-     :read_file (fn [path] (io/slurp (resolve-path working-dir path)))
+    {:file_exists (fn [path] (some? (fs/stat (resolve-path working-dir path))))
+     :read_file (fn [path] (fs/slurp (resolve-path working-dir path)))
      :write_file (fn [path content]
                    (let [target (resolve-path working-dir path)]
-                     (when-let [parent (parent-path target)] (io/mkdir parent))
-                     (io/spit target content)))
-     :delete_file (fn [path] (io/delete-file (resolve-path working-dir path)))}
+                     (when-let [parent (parent-path target)] (fs/mkdirs parent))
+                     (fs/spit target content)))
+     :delete_file (fn [path] (fs/delete (resolve-path working-dir path)))}
     patch))

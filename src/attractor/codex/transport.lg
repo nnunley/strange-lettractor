@@ -10,7 +10,8 @@
   (:require [clojure.string :as str] [clojure.core :as core] [os :as os] [io :as io] [json :as json]
             [attractor.codex.framing :as framing]
             [attractor.rt.error :as err]
-            [attractor.rt.text :as text]))
+            [attractor.rt.text :as text]
+            [attractor.rt.fs :as fs]))
 
 (def ^:private max-stderr-bytes 65536)
 (defn- fail! [kind message & [data]]
@@ -20,7 +21,7 @@
     (when-not (= 0 (:exit r)) (fail! :shell (str "command failed: " (str/join " " args)) {:stderr (:err r)}))
     (:out r)))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
-(defn- read-file-trim [path] (when (os/stat path) (str/trim (io/slurp path))))
+(defn- read-file-trim [path] (when (fs/stat path) (str/trim (fs/slurp path))))
 
 (defn- json-safe
   ;; The JSON writer expects keyword object keys at every depth (#817).
@@ -43,8 +44,8 @@
       (reset! reader (io/open stdout :read))
       (loop []
         (when-not @(:closing transport)
-          (let [exited-before-read (some? (os/stat exit-file))]
-            (when (> (or (:size (os/stat stderr)) 0) max-stderr-bytes)
+          (let [exited-before-read (some? (fs/stat exit-file))]
+            (when (> (or (:size (fs/stat stderr)) 0) max-stderr-bytes)
               (fail! :stderr-overflow "Child stderr exceeded 64 KiB"))
             (if-let [chunk (core/read-bytes @reader 4096)]
               (do
@@ -91,8 +92,8 @@
         (sh! "/usr/bin/mkfifo" in)
         ;; The reader opens stdout as soon as the FIFO rendezvous completes,
         ;; which can precede the shell's own `> out`; create both files first.
-        (io/spit stdout "")
-        (io/spit stderr "")
+        (fs/spit stdout "")
+        (fs/spit stderr "")
         (let [script (str (str/join " " (map quote-arg command))
                           " < " (quote-arg in) " > " (quote-arg stdout) " 2> " (quote-arg stderr)
                           " & echo $! > " (quote-arg pid-file) "; wait $!; echo $? > " (quote-arg exit-file))]
@@ -124,7 +125,7 @@
   (let [deadline (+ (System/currentTimeMillis) ms)]
     (loop []
       (cond
-        (os/stat (:exit-file transport)) true
+        (fs/stat (:exit-file transport)) true
         (> (System/currentTimeMillis) deadline) false
         :else (do (core/sleep 10) (recur))))))
 

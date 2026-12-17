@@ -1,7 +1,7 @@
 (ns attractor.repair-worker
   "Host-verified source repairs. Models edit an isolated worktree; only the host commits or activates."
   (:refer-clojure :exclude [run!])
-  (:require [clojure.string :as str] [io :as io] [os :as os] [json :as json]
+  (:require [clojure.string :as str] [attractor.rt.fs :as fs] [os :as os] [json :as json]
             [attractor.agent :as agent] [attractor.execution :as execution]
             [attractor.profiles :as profiles] [attractor.llm :as llm]
             [attractor.rt.error :as err]))
@@ -142,7 +142,7 @@
         (fail! "Invalid repair worker configuration or incident" {:category :configuration}))
       (same-head! original base deadline cancelled?)
       (successful! (command! original "git check-ignore -q attractor_runs/repairs/probe" deadline cancelled?))
-      (io/mkdir (str root "/attractor_runs/repairs/" id))
+      (fs/mkdirs (str root "/attractor_runs/repairs/" id))
       (git! original ["worktree" "add" "-b" (:branch record) location base] deadline cancelled?)
       (let [env (execution/make-local-environment {:working_dir location})
             _ (reset! env-holder env)

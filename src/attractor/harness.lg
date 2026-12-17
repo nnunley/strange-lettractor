@@ -1,7 +1,7 @@
 (ns attractor.harness
   "Durable continual harness ledger. All mutation paths share one validated transaction."
   (:require [attractor.ids :as ids] [clojure.edn :as edn]
-            [clojure.string :as str] [io :as io] [json :as json] [os :as os]))
+            [clojure.string :as str] [attractor.rt.fs :as fs] [json :as json] [os :as os]))
 
 (def schema-version 1)
 (def default-overview-entry-limit 10)
@@ -50,8 +50,8 @@
                                             (or (get entries k) (get entries (name k)) {})))]) kinds))
      :refinements (mapv keyword-fields (or (:refinements state) (get state "refinements") []))}))
 (defn load-harness [path]
-  (when (and path (io/file-exists? path))
-    (let [content (io/slurp path)
+  (when (and path (fs/exists? path))
+    (let [content (fs/slurp path)
           parsed (if (str/ends-with? path ".json") (json/read-json content) (edn/read-string content))]
       (when-not (and (map? parsed) (= schema-version (or (:schema parsed) (get parsed "schema"))))
         (throw (ex-info "Invalid harness schema" {:category :harness-schema :path path})))
@@ -61,13 +61,13 @@
     (let [index (str/last-index-of path "/")
           parent (if index (subs path 0 index) ".")
           temporary (str path "." (random-id "write") ".tmp")]
-      (when (and (seq parent) (not (io/file-exists? parent)))
+      (when (and (seq parent) (not (fs/exists? parent)))
         (let [r (os/sh "mkdir" "-p" parent)]
           (when-not (= 0 (:exit r)) (throw (ex-info "Cannot create harness directory" {:path parent})))))
       (try
-        (io/spit temporary (if (str/ends-with? path ".json") (json/write-json state) (pr-str state)))
-        (os/rename temporary path)
-        (finally (when (io/file-exists? temporary) (os/sh "rm" "-f" temporary)))))
+        (fs/spit temporary (if (str/ends-with? path ".json") (json/write-json state) (pr-str state)))
+        (fs/rename temporary path)
+        (finally (when (fs/exists? temporary) (os/sh "rm" "-f" temporary)))))
     path))
 (defn make-harness [& [initial]]
   (atom (cond (string? initial) (or (load-harness initial) (empty-harness-state))

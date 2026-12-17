@@ -1,7 +1,7 @@
 (ns attractor.agent
   (:require [attractor.tools :as tools] [attractor.text :as text] [attractor.ids :as ids] [attractor.mcp :as mcp] [attractor.skills :as skills] [clojure.string :as str]
-            [os :as os]
-            [io :as io]
+            [attractor.rt.env :as env]
+            [attractor.rt.fs :as fs]
             [json :as json]
             [attractor.llm :as llm]
             [attractor.reasoning :as reasoning]
@@ -393,7 +393,7 @@
           skills-block (skills/render-skills-block
                          {:roster skill-roster :loaded (vec (:loaded skill-result))})
           harness-initial (or (:harness options)
-                              (when (and (:harness_path options) (io/file-exists? (:harness_path options)))
+                              (when (and (:harness_path options) (fs/exists? (:harness_path options)))
                                 (:harness_path options))
                               (:harness_bootstrap options) (:harness_path options))
           harness-atom (cond
@@ -491,7 +491,7 @@
                                  :list-dir (:list-dir skill-access)
                                  :approvals mcp-approvals
                                  :write-approvals (:mcp_write_approvals options)
-                                 :token-reader (fn [name] (os/getenv name))
+                                 :token-reader (fn [name] (env/getenv name))
                                  :oauth-authorizer (:mcp_oauth_authorizer options)
                                  :credential-store (:mcp_credential_store options)))]
           (emit-event! session {:type :mcp_admitted

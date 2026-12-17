@@ -1,7 +1,6 @@
 (ns attractor.capture
   (:require [clojure.string :as str]
-            [io :as io]
-            [os :as os]
+            [attractor.rt.fs :as fs]
             [attractor.composition :as composition]
             [attractor.workflow :as workflow]))
 
@@ -61,13 +60,13 @@
           ;; Do not lexical-clean before canonicalization: link/.. must follow
           ;; the link's actual parent, not its lexical parent.
           candidate (if (str/starts-with? reference "/") reference (str base "/" reference))
-          physical-id (try (os/canonical-path candidate)
+          physical-id (try (fs/canonical-path candidate)
                            (catch Exception _ (source-error! :unavailable-source reference)))
           root (authorized-root roots physical-id)]
       (when-not root (source-error! :outside-roots reference))
       (when-not (str/ends-with? physical-id ".dot")
         (source-error! :invalid-extension reference))
-      (let [source (try (io/slurp physical-id)
+      (let [source (try (fs/slurp physical-id)
                        (catch Exception _ (source-error! :unavailable-source reference)))]
         {:logical-id (str "workflow://" (:id root) "/"
                           (subs physical-id (count (root-prefix root))))

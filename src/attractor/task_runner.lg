@@ -2,7 +2,7 @@
   (:require [attractor.embedded-review :as review]
             [attractor.context :as context]
             [attractor.ids :as ids]
-            [clojure.string :as str] [io :as io] [os :as os]
+            [clojure.string :as str] [attractor.rt.fs :as fs]
             [attractor.rt.error :as err]))
 
 (defn- report-text [outcome]
@@ -62,8 +62,8 @@
                         temp (str state-dir "/critique-" (ids/uuid-text) ".tmp")]
                     ;; The engine status/checkpoint carries structured evidence;
                     ;; the maker gets a readable report without parsing it as a gate.
-                    (io/spit temp (report-text outcome))
-                    (os/rename temp (str state-dir "/critique.md"))
+                    (fs/spit temp (report-text outcome))
+                    (fs/rename temp (str state-dir "/critique.md"))
                     (if (and (:cancelled? node) ((:cancelled? node)))
                       {:status :cancelled :context_updates {"review.approved" false}
                        :failure_reason "Review cancelled"}

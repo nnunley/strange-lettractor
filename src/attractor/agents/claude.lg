@@ -2,7 +2,9 @@
   (:require [attractor.ids :as ids] [attractor.execution :as execution] [clojure.core :as core]
             [clojure.string :as str] [io :as io] [os :as os] [json :as json]
             [attractor.rt.error :as err]
-            [attractor.rt.text :as text]))
+            [attractor.rt.text :as text]
+            [attractor.rt.env :as env]
+            [attractor.rt.fs :as fs]))
 
 (defn- fail! [category message] (throw (ex-info message {:category category :source :claude})))
 (defn- quote-arg [s] (str "'" (str/replace s "'" "'\"'\"'") "'"))
@@ -26,7 +28,7 @@
   protocol records and text deltas. Completion requires a terminal result and exit 0."
   [options]
   (let [opts (merge {:command ["claude"] :tools ["Read"] :permission_mode "plan"
-                    :timeout_ms 120000 :working_dir (os/cwd)} options)
+                    :timeout_ms 120000 :working_dir (env/cwd)} options)
         _ (validate! opts)
         job-id (ids/uuid-text) session-id (atom nil) terminal (atom nil)
         callback (or (:on_event opts) (fn [_] nil)) cancelled? (or (:cancelled? opts) (fn [] false))
@@ -80,7 +82,7 @@
         (loop [pending "" total 0]
           (when (cancelled?) (fail! :cancelled "Claude agent cancelled"))
           (when (> (System/currentTimeMillis) deadline) (fail! :timeout "Claude agent timed out"))
-          (when (> (or (:size (os/stat stderr)) 0) 16777216) (fail! :claude-output-limit "Claude stderr exceeds 16 MiB"))
+          (when (> (or (:size (fs/stat stderr)) 0) 16777216) (fail! :claude-output-limit "Claude stderr exceeds 16 MiB"))
           ;; Observe process completion BEFORE reading EOF: otherwise the child
           ;; can append its last record between EOF and completion observation.
           (let [completed-before-read (realized? completion)]

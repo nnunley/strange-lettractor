@@ -1,6 +1,6 @@
 (ns attractor.tools
   (:require [clojure.string :as str]
-            [io :as io]
+            [attractor.rt.fs :as fs]
             [os :as os]
             [attractor.rt.error :as err]))
 
@@ -76,7 +76,7 @@
 ;; Tool definitions
 (defn tool-read-file [path & [start-line end-line]]
   (err/try*
-    (let [content (io/slurp path)]
+    (let [content (fs/slurp path)]
       (if (or start-line end-line)
         (let [lines (str/split content #"\n")
               s (max 0 (dec (or start-line 1)))
@@ -89,17 +89,17 @@
 
 (defn tool-write-file [path content]
   (err/try*
-    (io/spit path content)
+    (fs/spit path content)
     (str "Successfully wrote to " path)
     (catch :all e
       (str "Error writing file " path ": " e))))
 
 (defn tool-edit-file [path old-string new-string]
   (err/try*
-    (let [content (io/slurp path)]
+    (let [content (fs/slurp path)]
       (if (str/includes? content old-string)
         (let [updated (str/replace-first content old-string new-string)]
-          (io/spit path updated)
+          (fs/spit path updated)
           (str "Successfully edited " path))
         (str "Error: old_string not found in " path)))
     (catch :all e
@@ -117,7 +117,7 @@
 
 (defn tool-directory-list [dir]
   (err/try*
-    (let [entries (os/ls (or dir "."))]
+    (let [entries (fs/ls (or dir "."))]
       (str/join "\n" (map (fn [e] (str (if (:dir? e) "[DIR]  " "[FILE] ") (:name e))) entries)))
     (catch :all e
       (str "Error listing directory " dir ": " e))))

@@ -1,6 +1,6 @@
 (ns attractor.review-packet
   (:require [attractor.handlers :as handlers] [clojure.string :as str]
-            [io :as io] [os :as os] [json :as json]
+            [attractor.rt.fs :as fs] [json :as json]
             [attractor.rt.text :as text]))
 
 (defn- reject! [category]
@@ -33,10 +33,10 @@
         read-artifact (fn [path]
                         (check!)
                         (let [path (if (str/starts-with? path "/") path (str root "/" path))
-                              stat (os/stat path)]
+                              stat (fs/stat path)]
                           (when (or (nil? stat) (:dir? stat)) (reject! :review_packet_artifact_missing))
                           (when (> (:size stat) limit) (reject! :review_packet_too_large))
-                          (bounded (io/slurp path))))
+                          (bounded (fs/slurp path))))
         snapshot (fn []
                    (let [task (read-artifact (get options :task_file "attractor_runs/task-runner/task.md"))
                          verification (read-artifact (get options :verification_file "attractor_runs/task-runner/state/verify.log"))

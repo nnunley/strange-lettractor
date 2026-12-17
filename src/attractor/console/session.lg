@@ -3,7 +3,7 @@
    the focus (selected session/run/agent job), the input reducer state and the
    rendering of hub event envelopes into lines. Line and TUI frontends feed
    it input events and print what it returns; they never touch the hub."
-  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [io :as io] [os :as os]
+  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [attractor.rt.fs :as fs]
             [attractor.hub :as hub] [attractor.console.input :as input]
             [attractor.agents.registry :as registry]
             [attractor.rt.error :as err]))
@@ -412,13 +412,13 @@
     (cond
       (seq missing) [(str "flag needs a value: " (str/join ", " missing))]
       (str/blank? path) ["usage: /run <file.dot> [--auto-approve] [--logs-root dir]"]
-      (not (os/stat path)) [(str "no such file: " path)]
+      (not (fs/stat path)) [(str "no such file: " path)]
       :else
       ;; Human gates arrive as hub question events and are answered with
       ;; /answer; --auto-approve selects the first option instead.
       (let [logs-root (or (:logs-root flags) (when-let [f (:logs_root_fn defaults)] (f path))
                           (str "attractor_runs/run_" (System/currentTimeMillis)))
-            {:keys [run_id]} (request! c :workflow/run {:dot_source (io/slurp path) :source_path path
+            {:keys [run_id]} (request! c :workflow/run {:dot_source (fs/slurp path) :source_path path
                                                         :logs_root logs-root :auto_approve auto-approve?})]
         (focus! console :run run_id)
         [(str "run " (short-id run_id) " started from " path " (logs: " logs-root ")")]))))

@@ -1,7 +1,7 @@
 (ns attractor.engine
   (:require [attractor.ids :as ids] [clojure.string :as str]
             [os :as os]
-            [io :as io]
+            [attractor.rt.fs :as fs]
             [json :as json]
             [attractor.rt.math :as rmath]
             [attractor.parser :as parser]
@@ -26,7 +26,7 @@
   (err/try*
     (let [stage-dir (stage-directory logs-root node)]
       (os/sh "mkdir" "-p" stage-dir)
-      (io/spit (str stage-dir "/status.json")
+      (fs/spit (str stage-dir "/status.json")
                (status/outcome->status-json outcome)))
     (catch :all error
       ;; A rejected subpipeline path must not be used even to write its failure.
@@ -313,8 +313,8 @@
 (defn- clear-attempt-status! [logs-root node]
   (err/try*
     (let [path (attempt-status-path logs-root node)]
-      (when (io/file-exists? path)
-        (io/delete-file path))
+      (when (fs/exists? path)
+        (fs/delete path))
       nil)
     (catch :all error
       (if (= :subpipeline_configuration_error (:category (ex-data error)))
@@ -324,10 +324,10 @@
 
 (defn- read-attempt-status [logs-root node]
   (let [path (attempt-status-path logs-root node)]
-    (if-not (io/file-exists? path)
+    (if-not (fs/exists? path)
       {:present? false}
       (err/try*
-        (let [value (json/read-json (io/slurp path))
+        (let [value (json/read-json (fs/slurp path))
               outcome (and (map? value)
                            (status/normalize-contract value :outcome))]
           (if outcome
@@ -767,7 +767,7 @@
 
    :start-child
    (fn [dotfile child-logs manager-node]
-     (let [child-graph (transforms/apply-transforms (parser/parse-dot (io/slurp dotfile)))
+     (let [child-graph (transforms/apply-transforms (parser/parse-dot (fs/slurp dotfile)))
            _ (validation/raise-on-errors (validation/validate child-graph))
            child-registry (clone-handler-registry registry)
            child-context (context/make-context)
@@ -837,7 +837,7 @@
                            (context/ctx-get-string
                              ctx "manager.steering" "Continue toward the goal."))]
        (os/sh "mkdir" "-p" target-dir)
-       (io/spit (str target-dir "/steering.md") instruction)))
+       (fs/spit (str target-dir "/steering.md") instruction)))
 
    :sleep-fn
    (fn [delay-ms]
@@ -1204,7 +1204,7 @@
   (loop []
     (let [candidate (str root-base "_restart_" (ids/uuid-text))]
       (if (or (contains? @allocated-roots candidate)
-              (some? (os/stat candidate)))
+              (some? (fs/stat candidate)))
         (recur)
         (do
           (swap! allocated-roots conj candidate)

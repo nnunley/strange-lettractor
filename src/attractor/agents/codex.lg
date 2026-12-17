@@ -3,7 +3,7 @@
    deltas, identified events. Approval and permission requests from the server
    are refused with a JSON-RPC error; this agent never grants authority on the
    user's behalf. Completion requires a completed turn."
-  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [os :as os]
+  (:require [attractor.ids :as ids] [clojure.string :as str] [clojure.core :as core] [attractor.rt.env :as env]
             [attractor.codex.transport :as transport]
             [attractor.operation-owner :as operation]
             [attractor.rt.error :as err]))
@@ -26,7 +26,7 @@
    Returns {:job_id :thread_id :turn_id :text :status} or throws."
   [options]
   (let [opts (merge {:command ["codex" "app-server" "--stdio"] :sandbox "read-only" :approval_policy "never"
-                     :timeout_ms 120000 :working_dir (os/cwd)} options)
+                     :timeout_ms 120000 :working_dir (env/cwd)} options)
         _ (validate! opts)
         job-id (ids/uuid-text)
         callback (or (:on_event opts) (fn [_] nil)) cancelled? (or (:cancelled? opts) (fn [] false))

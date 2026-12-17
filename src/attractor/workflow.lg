@@ -3,7 +3,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [attractor.rt.text :as text]
-            [io :as io]
+            [attractor.rt.fs :as fs]
             [os :as os]
             [attractor.rt.error :as err]))
 
@@ -174,7 +174,7 @@
       (configuration-error! :invalid-id {:record record}))
     (when-not (and (string? path) (not (str/blank? path)))
       (configuration-error! :invalid-path {:id id :path path}))
-    {:id id :path (os/canonical-path path)}))
+    {:id id :path (fs/canonical-path path)}))
 
 (defn- normalize-roots [roots]
   (when-not (vector? roots)
@@ -235,7 +235,7 @@
   [source graph options]
   (let [source-path (:source-path options)
         roots (configured-roots options)
-        physical-id (when source-path (os/canonical-path source-path))
+        physical-id (when source-path (fs/canonical-path source-path))
         plan (captured-plan source graph root-plan-id [])]
     (captured-bundle [{:logical-id root-plan-id :physical-id physical-id :source source}]
                      {root-plan-id plan} roots)))
@@ -461,12 +461,12 @@
      :workflow-roots (:workflow-roots bundle)}))
 
 (defn read-manifest! [manifest-path]
-  (when-not (io/file-exists? manifest-path)
+  (when-not (fs/exists? manifest-path)
     (throw (ex-info "Workflow manifest is missing"
                     {:category :workflow_snapshot_missing
                      :path manifest-path})))
   (err/try*
-    (let [manifest (edn/read-string (io/slurp manifest-path))]
+    (let [manifest (edn/read-string (fs/slurp manifest-path))]
       (when-not (map? manifest)
         (snapshot-error! "Workflow manifest must contain an EDN map"
                          {:path manifest-path}))
@@ -478,12 +478,12 @@
                        {:path manifest-path :cause (str cause)}))))
 
 (defn- verify-file-bytes! [path expected-bytes kind]
-  (when-not (io/file-exists? path)
+  (when-not (fs/exists? path)
     (throw (ex-info "Workflow snapshot content is missing"
                     {:category :workflow_snapshot_missing
                      :kind kind
                      :path path})))
-  (let [actual (io/slurp path)]
+  (let [actual (fs/slurp path)]
     (when-not (= expected-bytes actual)
       (snapshot-error! "Workflow snapshot content does not match its address"
                        {:kind kind :path path})))
@@ -494,13 +494,13 @@
         source-records (atom [])]
   (doseq [source (:sources manifest)]
     (let [path (str run-root "/" (:path source))]
-      (when-not (io/file-exists? path)
+      (when-not (fs/exists? path)
         (throw (ex-info "Workflow source is missing"
                         {:category :workflow_snapshot_missing
                          :kind :source :path path})))
       (let [bytes
             (err/try*
-              (io/slurp path)
+              (fs/slurp path)
               (catch :all cause
                 (snapshot-error! "Workflow source cannot be read"
                                  {:kind :source :path path :cause (str cause)})))]
@@ -514,13 +514,13 @@
   (let [verified-plans (reduce
     (fn [verified-plans plan]
       (let [path (str run-root "/" (:path plan))]
-        (when-not (io/file-exists? path)
+        (when-not (fs/exists? path)
           (throw (ex-info "Workflow plan is missing"
                           {:category :workflow_snapshot_missing
                            :kind :plan :path path})))
         (let [graph
               (err/try*
-                (let [bytes (io/slurp path)]
+                (let [bytes (fs/slurp path)]
                   (when-not (= (:plan-sha256 plan) (sha256-text bytes))
                     (snapshot-error! "Workflow plan bytes do not match their address"
                                      {:kind :plan :path path
@@ -664,20 +664,20 @@
     ;; An in-memory workflow has no current file to compare. Its captured bytes
     ;; remain fully verified by verify-published! and it is not drift by itself.
     (when (and (string? selected-path) (not (str/blank? selected-path)))
-      (if-not (io/file-exists? selected-path)
+      (if-not (fs/exists? selected-path)
         {:logical-id logical-id
          :state :missing
          :expected-sha256 expected
          :path selected-path}
         (let [resolved
               (err/try*
-                (os/canonical-path selected-path)
+                (fs/canonical-path selected-path)
                 (catch :all _ nil))]
           (if (nil? resolved)
             (unreadable-drift record selected-path)
             (let [bytes
                   (err/try*
-                    {:value (io/slurp resolved)}
+                    {:value (fs/slurp resolved)}
                     (catch :all _ {:unreadable true}))]
               (if (:unreadable bytes)
                 (unreadable-drift record resolved)
@@ -693,8 +693,8 @@
                             (err/try*
                               (when (and (string? recorded-path)
                                          (not (str/blank? recorded-path))
-                                         (io/file-exists? recorded-path))
-                                (os/canonical-path recorded-path))
+                                         (fs/exists? recorded-path))
+                                (fs/canonical-path recorded-path))
                               (catch :all _ nil))]
                         (when (not= recorded-resolved resolved)
                           {:logical-id logical-id
@@ -728,22 +728,22 @@
           vec))))
 
 (defn- publish-content! [target bytes kind]
-  (if (io/file-exists? target)
+  (if (fs/exists? target)
     (verify-file-bytes! target bytes kind)
     (let [temp-path (str target ".tmp-" (uuid-text))]
       (err/try*
-        (io/spit temp-path bytes)
-        (os/rename temp-path target)
+        (fs/spit temp-path bytes)
+        (fs/rename temp-path target)
         target
         (catch :all cause
-          (when (io/file-exists? temp-path)
-            (io/delete-file temp-path))
+          (when (fs/exists? temp-path)
+            (fs/delete temp-path))
           (throw cause))))))
 
 (defn- verify-existing-publication! [bundle run-root manifest-path]
   (let [expected (manifest-for bundle)
         expected-bytes (pr-str expected)
-        actual-bytes (io/slurp manifest-path)]
+        actual-bytes (fs/slurp manifest-path)]
     (when-not (= expected-bytes actual-bytes)
       (already-published! manifest-path))
     (verify-manifest-files! run-root (edn/read-string actual-bytes))
@@ -752,12 +752,12 @@
 (defn- acquire-publication-lock! [lock-dir manifest-path]
   (let [deadline (+ (System/currentTimeMillis) publish-lock-wait-ms)]
     (loop []
-      (if (io/file-exists? manifest-path)
+      (if (fs/exists? manifest-path)
         :published
         (let [lock-result (os/sh "mkdir" lock-dir)]
           (cond
             (zero? (:exit lock-result)) :acquired
-            (io/file-exists? manifest-path) :published
+            (fs/exists? manifest-path) :published
             (>= (System/currentTimeMillis) deadline)
             (throw (ex-info "Workflow publication lock remained incomplete"
                             {:category :workflow_publication_incomplete
@@ -782,19 +782,19 @@
         lock-dir (str workflow-dir "/.publish.lock")
         manifest-path (str workflow-dir "/manifest.edn")
         expected-manifest (manifest-for bundle)]
-    (if (io/file-exists? manifest-path)
+    (if (fs/exists? manifest-path)
       (verify-existing-publication! bundle run-root manifest-path)
       (do
-        (io/mkdir workflow-dir)
+        (fs/mkdirs workflow-dir)
         (let [lock-state (acquire-publication-lock! lock-dir manifest-path)]
           (if (= :published lock-state)
             (verify-existing-publication! bundle run-root manifest-path)
             (try
-              (if (io/file-exists? manifest-path)
+              (if (fs/exists? manifest-path)
                 (verify-existing-publication! bundle run-root manifest-path)
                 (do
-                  (io/mkdir source-dir)
-                  (io/mkdir plan-dir)
+                  (fs/mkdirs source-dir)
+                  (fs/mkdirs plan-dir)
                   (let [records-by-id
                         (reduce (fn [records record]
                                   (assoc records (:logical-id record) record))
@@ -815,5 +815,5 @@
                   (publish-content! manifest-path (pr-str expected-manifest) :manifest)
                   manifest-path)))
               (finally
-                (when (io/file-exists? lock-dir)
-                  (io/delete-file lock-dir))))))))))
+                (when (fs/exists? lock-dir)
+                  (fs/delete lock-dir))))))))))

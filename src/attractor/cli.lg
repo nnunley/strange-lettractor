@@ -29,7 +29,9 @@
             [attractor.skill-eval :as skill-eval]
             [clojure.core :as core]
             [clojure.edn :as edn]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]
+            [attractor.rt.env :as env]))
 
 (defn- find-arg-val [args flag]
   (loop [rem args]
@@ -58,7 +60,7 @@
 
       (= "--params-file" (first rem))
       (let [p (second rem)
-            parsed (err/try* (edn/read-string (io/slurp p)) (catch :all e {::bad (str e)}))]
+            parsed (err/try* (edn/read-string (fs/slurp p)) (catch :all e {::bad (str e)}))]
         (cond
           (nil? p) (recur (subvec rem 1) flags file trust
                           (conj errors "--params-file expects a path"))
@@ -119,7 +121,7 @@
     (when-not (and (integer? timeout) (pos? timeout))
       (throw (ex-info "--timeout-ms must be a positive integer" {:category :configuration_error})))
     {:agent agent
-     :working_dir (or (find-arg-val args "--cwd") (os/cwd))
+     :working_dir (or (find-arg-val args "--cwd") (env/cwd))
      :model (find-arg-val args "--model")
      :tools (if (str/blank? tools) [] (mapv str/trim (str/split tools #",")))
      :permission_mode mode :sandbox sandbox :approval_policy approval :timeout_ms timeout
@@ -176,7 +178,7 @@
       (when (or (str/blank? path) (str/starts-with? path "--"))
         (throw (ex-info "--repair-config requires an EDN configuration path" {:category :configuration_error})))
       (err/try*
-        (let [config (edn/read-string (io/slurp path))]
+        (let [config (edn/read-string (fs/slurp path))]
           (when-not (map? config) (throw (ex-info "Expected EDN map" {}))) config)
         (catch :all e (throw (ex-info (str "Cannot read repair configuration: " (ex-message e))
                                        {:category :configuration_error :path path})))))))
@@ -186,7 +188,7 @@
    handler registries come from the hub's request (auto-approve or the
    hub-bound interviewer), the codergen backend and fan-in ranker from args."
   [args & [interactive?]]
-  (let [working-dir (os/cwd)]
+  (let [working-dir (env/cwd)]
     (hub/start! {:interactive_harness (when interactive? (interactive-harness-options args))
                  :conversation_root (when interactive? "attractor_runs/conversations")
                  :session_options (console-session-options args)
@@ -259,7 +261,7 @@
                 (fn [hub]
                   (let [result (pump-events! hub
                                  #(hub-call! hub :agent/run
-                                    (assoc (dissoc opts :agent :on_event) :agent (:agent opts) :prompt (io/slurp path)))
+                                    (assoc (dissoc opts :agent :on_event) :agent (:agent opts) :prompt (fs/slurp path)))
                                  (fn [envelope]
                                    (when (= :agent (:source envelope)) (prn (:event envelope)))))]
                     (when-let [error (:error result)]
@@ -353,7 +355,7 @@
         _ (when (and connect? (some (conj harness-flags "--repair-config") args))
             (throw (ex-info "Harness and repair options belong to the host; configure attractor hub before attaching"
                             {:category :configuration_error})))
-        agent-defaults (cond-> {:working_dir (or (find-arg-val args "--agent-cwd") (os/cwd))}
+        agent-defaults (cond-> {:working_dir (or (find-arg-val args "--agent-cwd") (env/cwd))}
                          (find-arg-val args "--agent-model") (assoc :model (find-arg-val args "--agent-model"))
                          (find-arg-val args "--agent-tools") (assoc :tools (str/split (find-arg-val args "--agent-tools") #","))
                          (find-arg-val args "--agent-permission-mode") (assoc :permission_mode (find-arg-val args "--agent-permission-mode"))
@@ -412,14 +414,14 @@
       (do (nrepl-client/stop-host! {:host "127.0.0.1" :port port})
           (println "Hub stop requested"))
       (do
-        (when (and port-file (os/stat port-file))
+        (when (and port-file (fs/stat port-file))
           (throw (ex-info "Port file already exists" {:category :configuration_error :path port-file})))
         (let [h (workflow-hub args true) adapter (atom nil) published (atom nil)]
           (try
             (reset! adapter (nrepl-server/start! h {:port port :allow_stop true}))
             (let [actual (get-in @adapter [:address :port])]
               (when port-file
-                (io/spit port-file (str actual "\n"))
+                (fs/spit port-file (str actual "\n"))
                 (reset! published (str actual "\n")))
               (println (str "nREPL hub listening on 127.0.0.1:" actual))
               (println (str "Attach: attractor console --connect " actual))
@@ -441,7 +443,7 @@
                       (when-not (= true (get-in result [:value :stopped]))
                         (throw (ex-info "Hub shutdown did not complete" {:category :shutdown-failed :result result}))))
                     (finally
-                      (when (and @published (os/stat port-file) (= @published (io/slurp port-file)))
+                      (when (and @published (fs/stat port-file) (= @published (fs/slurp port-file)))
                         (os/sh "rm" "-f" "--" port-file)))))))))))))
 
 (defn print-usage []
@@ -496,12 +498,12 @@
         (println "Error: Please provide a DOT file to validate.")
         (print-usage)
         (os/exit 1))
-      (if-not (os/stat dot-file)
+      (if-not (fs/stat dot-file)
         (do
           (println (str "Error: File '" dot-file "' does not exist."))
           (os/exit 1))
         (err/try*
-          (let [dot-content (io/slurp dot-file)
+          (let [dot-content (fs/slurp dot-file)
                 prepared (pipeline/prepare dot-content
                            {:source-path dot-file
                             :parameters {:flags (:flags params) :file (:file params)}
@@ -528,11 +530,11 @@
 (defn cmd-graph [args]
   (let [dot-file (first args)
         params (parameter-args-or-exit args)]
-    (if (or (str/blank? dot-file) (not (os/stat dot-file)))
+    (if (or (str/blank? dot-file) (not (fs/stat dot-file)))
       (do
         (println "Error: Valid DOT file required.")
         (os/exit 1))
-      (let [prepared (pipeline/prepare (io/slurp dot-file)
+      (let [prepared (pipeline/prepare (fs/slurp dot-file)
                        {:source-path dot-file
                         :parameters {:flags (:flags params) :file (:file params)}
                         :trust (:trust params)})
@@ -582,7 +584,7 @@
 (defn cmd-run [args]
   (let [dot-file (first args)
         params (parameter-args-or-exit args)]
-    (if (or (str/blank? dot-file) (not (os/stat dot-file)))
+    (if (or (str/blank? dot-file) (not (fs/stat dot-file)))
       (do
         (println "Error: Valid DOT file required.")
         (os/exit 1))
@@ -611,7 +613,7 @@
                          (println (str "✖ Pipeline failed: " (:error ev)))
                          nil))
             outcome (run-through-hub! args :workflow/run
-                      {:dot_source (io/slurp dot-file) :logs_root logs-root
+                      {:dot_source (fs/slurp dot-file) :logs_root logs-root
                        :source_path dot-file :auto_approve auto-approve?
                        :params (:flags params) :params_file (:file params)
                        :trust (:trust params)}
@@ -646,7 +648,7 @@
                         " is not permitted on resume")))
         (os/exit 1))
 
-      (or (str/blank? cp-path) (not (os/stat cp-path)))
+      (or (str/blank? cp-path) (not (fs/stat cp-path)))
       (do
         (println "Error: Valid --checkpoint path required.")
         (os/exit 1))
@@ -721,10 +723,10 @@
         targets (concat dirs-to-clean extra-dirs)]
     (println "Cleaning pipeline execution artifacts and logs...")
     (doseq [d targets]
-      (when (os/stat d)
+      (when (fs/stat d)
         (os/sh "rm" "-rf" d)
         (println (str "  ✓ Removed " d "/"))))
-    (when (os/stat ".nrepl-port")
+    (when (fs/stat ".nrepl-port")
       (os/sh "rm" "-f" ".nrepl-port")
       (println "  ✓ Removed .nrepl-port"))
     (println "Cleanup complete.")
@@ -737,7 +739,7 @@
                   (let [trimmed (str/trim (or (:out result) ""))]
                     (when-not (str/blank? trimmed) trimmed))))
               (catch :all _ nil))]
-    (skills/project-skills-root top (os/cwd))))
+    (skills/project-skills-root top (env/cwd))))
 
 (defn- cli-skills-access []
   (skills/local-file-access))
@@ -793,7 +795,7 @@
       (os/exit 0))))
 
 (defn- read-eval-report! [path]
-  (let [text (err/try* (io/slurp path) (catch :all _ nil))]
+  (let [text (err/try* (fs/slurp path) (catch :all _ nil))]
     (when (nil? text)
       (println (str "Cannot read report file: " path))
       (os/exit 1))
@@ -830,7 +832,7 @@
 
 (defn- write-promotion-or-exit [record out-path skill-id]
   (err/try*
-    (do (io/spit out-path (pr-str record))
+    (do (fs/spit out-path (pr-str record))
         (println (str "Recorded promotion for " skill-id " in " out-path))
         (os/exit 0))
     (catch :all _
@@ -908,7 +910,7 @@
                   (let [trimmed (str/trim (or (:out result) ""))]
                     (when-not (str/blank? trimmed) trimmed))))
               (catch :all _ nil))]
-    {:project-root (mcp/project-mcp-root top (os/cwd))
+    {:project-root (mcp/project-mcp-root top (env/cwd))
      :user-root (mcp/user-mcp-root)
      :read-text (:read-text access)
      :file-exists (:file-exists access)

@@ -7,7 +7,7 @@
             [attractor.workflow :as workflow]
             [clojure.core :as core] [clojure.edn :as edn]
             [clojure.string :as str] [clojure.walk :as walk]
-            [attractor.rt.text :as text] [io :as io] [os :as os] [json :as json]
+            [attractor.rt.text :as text] [attractor.rt.fs :as fs] [os :as os] [json :as json]
             [attractor.rt.error :as err]))
 
 (defn- fail! [message & [data]]
@@ -25,15 +25,15 @@
   (let [tmp (str path "." (random-uuid) ".tmp")]
     (let [text (pr-str value)]
       (ensure! (<= (count (text/utf8-bytes text)) 16777216) "Training journal exceeds 16 MiB")
-      (io/spit tmp text))
-    (os/rename tmp path)
+      (fs/spit tmp text))
+    (fs/rename tmp path)
     value))
-(defn- read! [path] (edn/read-string (io/slurp path)))
+(defn- read! [path] (edn/read-string (fs/slurp path)))
 (defn- bounded-file [path limit]
-  (let [stat (os/stat path)]
+  (let [stat (fs/stat path)]
     (ensure! (and stat (not (:dir? stat)) (<= (:size stat) limit))
              (str "Missing, non-file or oversized artifact: " path))
-    (io/slurp path)))
+    (fs/slurp path)))
 (defn- digest [path config] (text/sha256-hex (bounded-file path (:max_artifact_bytes config))))
 (defn- environment-state [config]
   (into {} (map (fn [path] [path (digest path config)]) (:environment_files config))))
@@ -97,7 +97,7 @@
         input (str prefix ".request.json") output (str prefix ".response.json")
         encoded (json/write-json request)
         _ (ensure! (<= (count (text/utf8-bytes encoded)) (:max_artifact_bytes config)) "Adapter request exceeds artifact limit")
-        _ (io/spit input encoded)
+        _ (fs/spit input encoded)
         ;; A unique output name prevents a failed retry from accepting old output.
         fresh-output (str output "." (random-uuid))
         command (str/join " " (map quote-shell (concat (get-in config [:commands stage]) [input fresh-output])))
@@ -117,7 +117,7 @@
                          (json/read-json (bounded-file fresh-output (:max_artifact_bytes config))))]
           (ensure! (= environment-before (environment-state config)) "Training adapter changed task environment")
           (ensure! (= (:request_id request) (:request_id response)) "Adapter response belongs to another request")
-          (os/rename fresh-output output)
+          (fs/rename fresh-output output)
           response))
       (finally (owner/finish! operation)))))
 
@@ -204,7 +204,7 @@
     (mkdir! root)
     (ensure! (= 0 (:exit (os/sh "mkdir" "-m" "700" lock))) "Co-learning run is already owned; recover a stale lock explicitly")
     (try
-      (let [initial (if (io/file-exists? state-path)
+      (let [initial (if (fs/exists? state-path)
                       (read! state-path)
                       {:schema 1 :run_id (str (random-uuid)) :config_sha256 fingerprint
                        :iteration 0 :active_checkpoint (:initial_checkpoint config)

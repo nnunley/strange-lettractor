@@ -3,7 +3,7 @@
             [clojure.edn :as edn]
             [clojure.core :as core]
             [json :as json]
-            [io :as io]
+            [attractor.rt.fs :as fs]
             [os :as os]
             [attractor.status :as status]
             [attractor.rt.error :as err]))
@@ -282,8 +282,8 @@
 (defn- delete-file-backed-entry! [entry]
   (when (and entry (get-in entry [:info :is_file_backed]))
     (let [path (:data entry)]
-      (when (io/file-exists? path)
-        (io/delete-file path)))))
+      (when (fs/exists? path)
+        (fs/delete path)))))
 
 (defn- validate-edn-round-trip! [data serialized]
   (let [round-tripped
@@ -318,10 +318,10 @@
   [base-dir]
   (let [path (when-not (str/blank? base-dir)
                (let [current (index-path base-dir)]
-                 (if (io/file-exists? current) current
+                 (if (fs/exists? current) current
                      (str base-dir "/artifacts/index.edn"))))]
-    (if (and path (io/file-exists? path))
-      (err/try* (let [index (edn/read-string (io/slurp path))]
+    (if (and path (fs/exists? path))
+      (err/try* (let [index (edn/read-string (fs/slurp path))]
              (if (map? index) (or (:artifacts index) {}) {}))
            (catch :all _ {}))
       {})))
@@ -334,8 +334,8 @@
                                     [id (cond-> {:info (:info entry)}
                                           (not (get-in entry [:info :is_file_backed])) (assoc :inline (:data entry)))])
                                   artifacts))]
-      (io/mkdir dir)
-      (io/spit temp (pr-str {:artifacts persisted}))
+      (fs/mkdirs dir)
+      (fs/spit temp (pr-str {:artifacts persisted}))
       (move-artifact-file! temp path))))
 
 (defn- entries-from-index [base-dir]
@@ -381,22 +381,22 @@
               ;; can replace the old metadata file. New metadata lives in a
               ;; directory that cannot collide with an artifact filename.
               _ (when (and (not (str/blank? base-dir))
-                           (not (io/file-exists? (index-path base-dir)))
-                           (io/file-exists? (str base-dir "/artifacts/index.edn")))
+                           (not (fs/exists? (index-path base-dir)))
+                           (fs/exists? (str base-dir "/artifacts/index.edn")))
                   (write-index! base-dir (:artifacts @store)))
               stored-data
               (if is-file-backed
                 (let [art-dir (str base-dir "/artifacts")
-                      _ (io/mkdir art-dir)
+                      _ (fs/mkdirs art-dir)
                       file-path (str art-dir "/" id ".edn")
                       temp-path (str file-path ".tmp-" (ids/uuid-text))]
                   (err/try*
-                    (io/spit temp-path serialized)
+                    (fs/spit temp-path serialized)
                     (move-artifact-file! temp-path file-path)
                     file-path
                     (catch :all cause
-                      (when (io/file-exists? temp-path)
-                        (io/delete-file temp-path))
+                      (when (fs/exists? temp-path)
+                        (fs/delete temp-path))
                       (throw cause))))
                 data)
               info {:id id
@@ -425,7 +425,7 @@
                            :artifact_id (str artifact-id)})))
         (let [{:keys [info data]} entry]
           (if (:is_file_backed info)
-            (edn/read-string (io/slurp data))
+            (edn/read-string (fs/slurp data))
             data))))))
 
 ;; Check if artifact exists
@@ -471,7 +471,7 @@
     (let [manifest {:id (:id graph)
                     :goal (:goal graph)
                     :start_time (str (System/currentTimeMillis))}]
-      (io/spit (str root "/manifest.edn") (pr-str manifest)))
+      (fs/spit (str root "/manifest.edn") (pr-str manifest)))
     root))
 
 ;; Write stage artifacts (Section 5.6)
@@ -479,10 +479,10 @@
   (let [stage-dir (str logs-root "/" stage-id)]
     (os/sh "mkdir" "-p" stage-dir)
     (when prompt
-      (io/spit (str stage-dir "/prompt.md") (str prompt)))
+      (fs/spit (str stage-dir "/prompt.md") (str prompt)))
     (when response
-      (io/spit (str stage-dir "/response.md") (str response)))
-    (io/spit (str stage-dir "/status.json")
+      (fs/spit (str stage-dir "/response.md") (str response)))
+    (fs/spit (str stage-dir "/status.json")
              (status/outcome->status-json outcome))
     stage-dir))
 
@@ -520,7 +520,7 @@
 
           (some? (:parameters checkpoint))
           (assoc :parameters (:parameters checkpoint)))]
-    (io/spit path (pr-str checkpoint-data))
+    (fs/spit path (pr-str checkpoint-data))
     checkpoint))
 
 (defn- checkpoint-field [data field]
@@ -530,7 +530,7 @@
 
 ;; Load a checkpoint (Section 5.3)
 (defn load-checkpoint [path]
-  (let [raw (io/slurp path)
+  (let [raw (fs/slurp path)
         data (err/try*
                (edn/read-string raw)
                (catch :all _ (json/read-json raw)))

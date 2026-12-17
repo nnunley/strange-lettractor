@@ -1,7 +1,7 @@
 (ns attractor.handlers
   (:require [clojure.string :as str]
             [clojure.core :as core]
-            [io :as io]
+            [attractor.rt.env :as env]
             [os :as os]
             [attractor.execution :as execution]
             [attractor.co-learning :as co-learning]
@@ -14,7 +14,8 @@
             [attractor.fan-in :as fanin]
             [attractor.fan-in-llm :as fanin-llm]
             [attractor.status :as status]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]))
 
 ;; Shape to handler type mapping (Section 2.8)
 (def shape-to-type
@@ -64,10 +65,10 @@
 
 (defn- tool-environment-options [timeout-ms]
   (if timeout-ms
-    {:working_dir (os/cwd)
+    {:working_dir (env/cwd)
      :default_command_timeout_ms timeout-ms
      :max_command_timeout_ms timeout-ms}
-    {:working_dir (os/cwd) :unbounded_command_timeout true}))
+    {:working_dir (env/cwd) :unbounded_command_timeout true}))
 
 (defn- tool-context-updates [stdout stderr]
   {"tool.output" (or stdout "")
@@ -100,7 +101,7 @@
                         (core/sleep 2)
                         (recur)))))]
     (err/try*
-      (let [res ((:exec_command environment) cmd timeout-ms (os/cwd) env-vars)
+      (let [res ((:exec_command environment) cmd timeout-ms (env/cwd) env-vars)
             context-updates (tool-context-updates (:stdout res) (:stderr res))]
         (cond
           (or (and cancelled? (cancelled?)) (:cancelled res))
@@ -166,7 +167,7 @@
            stage-dir (str (or logs-root "attractor_runs/run_latest") "/" node-id)]
 
        (os/sh "mkdir" "-p" stage-dir)
-       (io/spit (str stage-dir "/prompt.md") prompt)
+       (fs/spit (str stage-dir "/prompt.md") prompt)
 
        (err/try*
          (let [backend-result (if backend
@@ -186,13 +187,13 @@
              (if (= :cancelled (:status backend-result))
                backend-result
                (let [skipped? (#{:skipped "skipped"} (:status backend-result))]
-                 (when-not (os/stat (str stage-dir "/response.md"))
-                   (io/spit (str stage-dir "/response.md") (or (:notes backend-result) (str backend-result))))
+                 (when-not (fs/stat (str stage-dir "/response.md"))
+                   (fs/spit (str stage-dir "/response.md") (or (:notes backend-result) (str backend-result))))
                  (when (and skipped? (not engine-managed-status?)
-                            (io/file-exists? (str stage-dir "/status.json")))
-                   (io/delete-file (str stage-dir "/status.json")))
+                            (fs/exists? (str stage-dir "/status.json")))
+                   (fs/delete (str stage-dir "/status.json")))
                  (when-not (or engine-managed-status? skipped?)
-                   (io/spit (str stage-dir "/status.json")
+                   (fs/spit (str stage-dir "/status.json")
                             (status/outcome->status-json backend-result)))
                  backend-result))
 
@@ -203,16 +204,16 @@
                             :notes (str "Stage completed: " node-id)
                             :context_updates {"last_stage" node-id
                                               "last_response" truncated-resp}}]
-               (io/spit (str stage-dir "/response.md") resp-str)
+               (fs/spit (str stage-dir "/response.md") resp-str)
                (when-not engine-managed-status?
-                 (io/spit (str stage-dir "/status.json")
+                 (fs/spit (str stage-dir "/status.json")
                           (status/outcome->status-json outcome)))
                outcome)))
          (catch :all e
            (let [cancelled? (= :cancelled (:category (ex-data e)))
                  fail-outcome {:status (if cancelled? :cancelled :fail) :failure_reason (str e)}]
              (when-not (or engine-managed-status? cancelled?)
-               (io/spit (str stage-dir "/status.json")
+               (fs/spit (str stage-dir "/status.json")
                         (status/outcome->status-json fail-outcome)))
              (if cancelled? fail-outcome (throw e)))))))))
 

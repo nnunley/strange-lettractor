@@ -2,11 +2,12 @@
   (:require [attractor.ids :as ids] [clojure.core :as core] [async :as async] [clojure.string :as str]
             [attractor.repair :as repair] [attractor.repair-worker :as repair-worker] [attractor.llm :as llm]
             [attractor.agent :as agent] [attractor.refiner :as refiner] [attractor.pipeline :as pipeline]
-            [attractor.context :as context] [attractor.workflow :as workflow] [os :as os]
+            [attractor.context :as context] [attractor.workflow :as workflow] [attractor.rt.env :as env]
             [attractor.conversations :as conversations]
             [attractor.interviewer :as interviewer]
             [attractor.agents.registry :as registry]
-            [attractor.rt.error :as err]))
+            [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]))
 
 (defn- locked [lock f]
   (loop [] (when-not (compare-and-set! lock false true) (core/sleep 1) (recur)))
@@ -289,10 +290,10 @@
       (let [path (or (:path policy) (str "attractor_runs/harness/" id ".edn"))
             ;; Canonicalize the nearest existing ancestor, including symlinks,
             ;; without requiring the new ledger or parent directories to exist.
-            absolute (if (str/starts-with? path "/") path (str (os/cwd) "/" path))
+            absolute (if (str/starts-with? path "/") path (str (env/cwd) "/" path))
             resolved (loop [candidate absolute suffix ""]
-                       (if (os/stat candidate)
-                         (str (os/canonical-path candidate) suffix)
+                       (if (fs/stat candidate)
+                         (str (fs/canonical-path candidate) suffix)
                          (let [i (str/last-index-of candidate "/")]
                            (recur (if (= i 0) "/" (subs candidate 0 i))
                                   (str "/" (subs candidate (inc i)) suffix)))))
@@ -532,7 +533,7 @@
     (let [entry (workflow-entry! hub (:run_id request)) root (:logs_root entry)]
       (when root
         (let [path (str root "/checkpoint.edn")]
-          (when (os/stat path) (context/load-checkpoint path)))))
+          (when (fs/stat path) (context/load-checkpoint path)))))
     :workflow/cancel
     (let [entry (workflow-entry! hub (:run_id request))]
       (reset! (:cancelled entry) true)

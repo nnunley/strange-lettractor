@@ -20,8 +20,8 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [attractor.rt.text :as text]
-            [io :as io]
-            [os :as os]
+            [attractor.rt.env :as env]
+            [attractor.rt.fs :as fs]
             [attractor.rt.error :as err]))
 
 (def per-skill-max-bytes
@@ -82,7 +82,7 @@
    variable reads as blank on this runtime, so blank never shadows $HOME."
   []
   (some #(when (non-blank-string? %) %)
-        [(os/getenv "ATTRACTOR_HOME") (os/getenv "HOME")]))
+        [(env/getenv "ATTRACTOR_HOME") (env/getenv "HOME")]))
 
 (defn user-skills-root
   "User skill root, honouring $ATTRACTOR_HOME before $HOME. Nil when neither
@@ -101,11 +101,11 @@
 (defn local-file-access
   "Real-filesystem accessors for the CLI and for tests that use temp dirs."
   []
-  {:read-text (fn [path] (err/try* (io/slurp path) (catch :all _ nil)))
-   :file-exists (fn [path] (some? (os/stat path)))
+  {:read-text (fn [path] (err/try* (fs/slurp path) (catch :all _ nil)))
+   :file-exists (fn [path] (some? (fs/stat path)))
    :list-dir (fn [path]
                (err/try* (vec (map (fn [entry] (if (map? entry) (:name entry) (str entry)))
-                              (os/ls path)))
+                              (fs/ls path)))
                     (catch :all _ [])))})
 
 (defn env-file-access
@@ -519,7 +519,7 @@
 (defn write-approvals!
   "Persist the approvals map to path (EDN)."
   [path approvals]
-  (io/spit path (pr-str approvals))
+  (fs/spit path (pr-str approvals))
   approvals)
 
 (defn revoke-approval

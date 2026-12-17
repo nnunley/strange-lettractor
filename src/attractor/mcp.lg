@@ -24,7 +24,7 @@
             [clojure.core :as core]
             [http :as http]
             [io :as io]
-            [os :as os]
+            [attractor.rt.env :as env]
             [json :as json]
             [attractor.rt.error :as err]))
 
@@ -836,7 +836,7 @@
         stdio? (stdio-transport? manifest)
         token-env (:token-env manifest)
         refresh-env (:refresh-token-env manifest)
-        reader (or token-reader (fn [name] (os/getenv name)))
+        reader (or token-reader (fn [name] (env/getenv name)))
         token (when (non-blank-string? token-env) (reader token-env))
         env-refresh (when (non-blank-string? refresh-env) (reader refresh-env))
         keychain-refresh (when (and (str/blank? (str env-refresh))
@@ -910,7 +910,7 @@
                         :transport transport
                         :oauth-authorizer (or oauth-authorizer default-oauth-authorizer)
                         :token-reader (or token-reader
-                                          (fn [name] (os/getenv name)))
+                                          (fn [name] (env/getenv name)))
                         :credential-store credential-store}
             tool-entries
             (mapv (fn [tool]
@@ -1068,7 +1068,7 @@
    raw result text, :evidence (fn []) -> audit entries, :close! (fn [])}."
   [server-id & [opts]]
   (let [access (skills/local-file-access)
-        options (merge {:project-root (project-mcp-root nil (os/cwd))
+        options (merge {:project-root (project-mcp-root nil (env/cwd))
                         :user-root (user-mcp-root)
                         :read-text (:read-text access)
                         :file-exists (:file-exists access)
