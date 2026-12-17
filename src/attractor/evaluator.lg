@@ -119,21 +119,26 @@
                    (:output res)
                    (str "Evaluation Error [" (name (or (:category res) :error)) "]: " (:error res)))))})
 
-(defn- subset-stub
-  "A tool for a persisted entry whose code is outside the subset: it stays
-   registered, so the session starts and the model can repair it with
-   define_tool or edit_harness, and every call reports the violation."
-  [id description parameters content violation]
+(def ^:private stubbed-categories
+  "Compile failures that stub a persisted entry instead of failing the load."
+  #{:subset-violation :read-error})
+
+(defn- persisted-stub
+  "A tool for a persisted entry whose code cannot be read or is outside the
+   subset: it stays registered, so the session starts and the model can
+   repair it with define_tool or edit_harness, and every call reports the
+   failure."
+  [id description parameters content failure]
   {:definition {:name (str id) :description (str (or description id))
                 :parameters (parse-schema parameters)}
    :code content
-   :executor (fn [_ _] (str "Evaluation Error [subset-violation]: " (:message violation)))})
+   :executor (fn [_ _] (str "Evaluation Error [" (name (:category failure)) "]: " (:message failure)))})
 
 (defn- compile-entries
   "Compiled tools for ledger entries. An entry equal to its counterpart in
    `persisted` was accepted before the subset existed or before this session;
-   if it is outside the subset it becomes a stub instead of failing the whole
-   load. A new or changed entry outside the subset still throws."
+   if it cannot be read or is outside the subset it becomes a stub instead of
+   failing the whole load. A new or changed entry that fails still throws."
   [entries h registry persisted]
   (into {} (map (fn [[id entry]]
                  (let [description (or (get-in entry [:arguments :description]) (:title entry))
@@ -142,9 +147,9 @@
                               (make-dynamic-tool id description parameters (:content entry))
                               (catch :all e
                                 (let [v (ex-data e)]
-                                  (if (and (= :subset-violation (:category v))
+                                  (if (and (contains? stubbed-categories (:category v))
                                            (= entry (get persisted id)))
-                                    (subset-stub id description parameters (:content entry) v)
+                                    (persisted-stub id description parameters (:content entry) v)
                                     (throw e)))))
                        execute (:executor tool)]
                    [id (assoc tool :harness_owner h

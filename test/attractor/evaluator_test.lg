@@ -174,3 +174,19 @@
     (testing "the model can repair the stub"
       (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] :fixed)")
       (is (= :fixed ((:executor (profiles/registry-get registry "legacy")) {} {}))))))
+
+(deftest persisted-tool-that-cannot-be-read-does-not-block-loading
+  (let [h (harness/make-harness) registry (profiles/make-tool-registry)]
+    (harness/apply-edit! h {:kind "tool" :id "good" :action "create" :content "(fn [args env] 42)"})
+    (harness/apply-edit! h {:kind "tool" :id "legacy" :action "create" :content "(fn [args env] 1)]"})
+    (is (= 2 (eval/load-harness-tools! registry h)))
+    (is (= 42 ((:executor (profiles/registry-get registry "good")) {} {})))
+    (is (str/includes? (str ((:executor (profiles/registry-get registry "legacy")) {} {}))
+                       "Evaluation Error [read-error]: Code could not be read"))
+    (testing "a new definition that cannot be read is still rejected"
+      (is (= :read-error (err/try* (eval/define-tool! registry h "bad" "d" {} "(fn [args env] 2)]")
+                                   nil (catch :all e (:category (ex-data e))))))
+      (is (nil? (profiles/registry-get registry "bad"))))
+    (testing "the model can repair the stub"
+      (eval/define-tool! registry h "legacy" "d" {} "(fn [args env] :fixed)")
+      (is (= :fixed ((:executor (profiles/registry-get registry "legacy")) {} {}))))))
