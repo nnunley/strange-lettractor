@@ -6,6 +6,7 @@
             [attractor.rt.json :as rjson]
             [attractor.rt.math :as rmath]
             [http :as http]
+            [attractor.rt.http :as rhttp]
             [attractor.context-discovery :as capacity]
             [attractor.models :as models]
             [attractor.reasoning :as reasoning]
@@ -42,30 +43,36 @@
     (some? (:abort_signal request))
     (assoc :abort_signal (:abort_signal request))))
 
+(def ^:private http-failure-classes
+  "attractor.rt.http error categories and the typed failure each becomes."
+  {:http-request-timeout {:category :request-timeout :retryable false :scope :request}
+   :http-connect-timeout {:category :network :retryable true :scope :connect}
+   :http-stream-read-timeout {:category :network :retryable true :scope :stream_read}
+   :http-cancelled {:category :abort :retryable false}})
+
 (defn transport-failure
   "Normalize a raw transport failure into a typed error: a connect or
    stream-read timeout and other socket failures are network errors
    (retryable); a request-scope timeout is a request timeout (not retried);
    a cancelled context is an abort. Typed errors are returned unchanged."
   [e]
-  (if (or (some? (:category (ex-data e))) (contains? (or (ex-data e) {}) :retryable))
-    e
-    (let [message (str (ex-message e))
-          lower (str/lower-case message)]
-      (ex-info message
-               (cond
-                 (str/includes? lower "http request timeout")
-                 {:category :request-timeout :retryable false :scope :request :cause e}
-                 (str/includes? lower "http connect timeout")
-                 {:category :network :retryable true :scope :connect :cause e}
-                 (str/includes? lower "http stream_read timeout")
-                 {:category :network :retryable true :scope :stream_read :cause e}
-                 (or (str/includes? lower "context canceled")
-                     (str/includes? lower "cancelled")
-                     (str/includes? lower "canceled"))
-                 {:category :abort :retryable false :cause e}
-                 :else
-                 {:category :network :retryable true :cause e})))))
+  (let [data (or (ex-data e) {})]
+    (if (and (not (contains? http-failure-classes (:category data)))
+             (or (some? (:category data)) (contains? data :retryable)))
+      e
+      (let [message (str (ex-message e))
+            ;; A stream body's read failure reaches here untyped; typed-error
+            ;; gives it the category request would have.
+            class (get http-failure-classes (:category (ex-data (rhttp/typed-error e))))]
+        (ex-info message
+                 (assoc (cond
+                          class class
+                          ;; A cancellation that is not an HTTP abort, such as
+                          ;; the scope's own Cancelled ("scope cancelled").
+                          (str/includes? (str/lower-case message) "cancelled")
+                          {:category :abort :retryable false}
+                          :else {:category :network :retryable true})
+                        :cause e))))))
 
 (defn- invoke-transport
   "Call the HTTP transport, normalizing raw failures with transport-failure."
