@@ -1,0 +1,24 @@
+(ns attractor.rt.impl.lg.error
+  "let-go error implementation behind attractor.rt.error.")
+
+(def id :lg)
+
+(def ^:private catch-classes {:all 'Object :errors 'Throwable})
+
+(defn rewrite-clause
+  "Rewrites a (catch :all|:errors e ...) clause to its let-go class; every
+   other form passes through unchanged."
+  [form]
+  (if (and (seq? form) (= 'catch (first form)) (contains? catch-classes (second form)))
+    (apply list 'catch (get catch-classes (second form)) (nnext form))
+    form))
+
+(defn rewrite-try
+  "Returns the (try ...) form for the try* body forms."
+  [forms]
+  (cons 'try (map rewrite-clause forms)))
+
+(defn cancelled?
+  "True when x is let-go's Cancelled throwable."
+  [x]
+  (instance? Cancelled x))
