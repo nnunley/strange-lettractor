@@ -1,8 +1,9 @@
 (ns conformance.proc-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [attractor.rt.env :as env]
             [attractor.rt.error :as err]
+            [attractor.rt.fs :as fs]
             [attractor.rt.proc :as proc]
             [attractor.rt.scope :as scope]
             [attractor.rt.text :as text]))
@@ -121,6 +122,7 @@
                        [#(proc/sh {:dir "/nonexistent/rt-proc-dir"} "/bin/echo") "/nonexistent/rt-proc-dir"]]]
     (let [e (err/try* (call) nil (catch :all e e))]
       (is (= :process-start-failed (:category (ex-data e))) text)
+      (is (some? (ex-cause e)) text)
       (is (str/includes? (str (ex-message e)) text)))))
 
 (deftest env-option-wins-over-the-overlay
@@ -150,3 +152,55 @@
       (let [[kind r] (deref t 3000 [:timeout])]
         (is (= :ok kind))
         (is (= 0 (:exit r)))))))
+
+(defn- within
+  "(f) in a future, waited on for at most 10 s: its value, [:threw data
+   message] if it threw, or ::timeout."
+  [f]
+  (deref (scope/future (err/try* (f) (catch :all e [:threw (ex-data e) (ex-message e)])))
+         10000 ::timeout))
+
+(defn- start-failure? [r]
+  (and (vector? r) (= :threw (first r)) (= :process-start-failed (:category (second r)))))
+
+(deftest env-key-d-does-not-move-the-child
+  (let [cwd (:out (proc/sh "/bin/pwd"))]
+    (is (= {:exit 0 :out (str cwd "/etc\n") :err ""}
+           (within #(proc/sh {:env {"d" "/etc"}} "/bin/sh" "-c" "pwd; echo $d"))))))
+
+(deftest env-key-f-does-not-delete-its-file
+  (let [victim (str (fs/temp-dir) "/rt-proc-victim-" (proc/pid) "-" (text/now-ms))]
+    (fs/spit victim "keep")
+    (try
+      (is (= {:exit 0 :out (str victim "\n") :err ""}
+             (within #(proc/sh {:env {"f" victim}} "/bin/sh" "-c" "echo $f"))))
+      (is (fs/exists? victim) "file still there")
+      (finally (when (fs/exists? victim) (fs/delete victim))))))
+
+(deftest env-key-n-keeps-start-failure-detection
+  (is (= {:exit 0 :out "v\n" :err ""} (within #(proc/sh {:env {"n" "v"}} "/bin/sh" "-c" "echo $n"))))
+  (let [r (within #(proc/sh {:env {"n" "x"}} "rt-proc-no-such-program"))]
+    (is (start-failure? r) (pr-str r))
+    (is (str/includes? (str (last r)) "rt-proc-no-such-program"))))
+
+(deftest env-keys-x-p-o-reach-the-child-unchanged
+  ;; A bare program name runs the PATH search, which used these names.
+  (is (= {:exit 0 :out "x=kx p=kp o=ko\n" :err ""}
+         (within #(proc/sh {:env {"x" "kx" "p" "kp" "o" "ko"}} "sh" "-c" "echo x=$x p=$p o=$o")))))
+
+(deftest env-path-without-rm
+  (let [path "/nonexistent/rt-proc-bin"]
+    (is (= {:exit 0 :out (str path "\n") :err ""}
+           (within #(proc/sh {:env {"PATH" path}} "/bin/sh" "-c" "echo $PATH"))))
+    (testing "a missing program is still a start failure"
+      (doseq [prog ["/nonexistent/rt-proc-prog" "rt-proc-no-such-program"]]
+        (let [r (within #(proc/sh {:env {"PATH" path}} prog))]
+          (is (start-failure? r) (pr-str r))
+          (is (str/includes? (str (last r)) prog)))))
+    (testing "a bare name is looked up on the :env PATH"
+      (is (start-failure? (within #(proc/sh {:env {"PATH" path}} "echo" "hi")))))))
+
+(deftest env-keys-with-the-reserved-prefix-are-rejected
+  (let [r (within #(proc/sh {:env {"__attractor_n" "x"}} "/usr/bin/true"))]
+    (is (and (vector? r) (= :threw (first r))) (pr-str r))
+    (is (str/includes? (str (last r)) "__attractor_n"))))

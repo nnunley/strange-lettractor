@@ -8,7 +8,7 @@
    whose argv holds only a nonce, a file path, the directory and the
    program's own argv. :env values go to a temp file that mktemp creates
    with mode 0600; the script sources and deletes it, and it is deleted
-   again here in finally. Children inherit the process environment, which
+   again here in finally (or at once if writing it fails). Children inherit the process environment, which
    attractor.rt.env/setenv! writes, so the overlay needs no handling here."
   (:require [os :as os]
             [io :as io]
@@ -52,26 +52,37 @@
        :out out
        :err err})))
 
+(def ^:private reserved-prefix
+  "Prefix of every variable the wrapper script uses. :env keys may not use it,
+   so sourcing the caller's environment cannot change the script's state."
+  "__attractor_")
+
 (def ^:private wrapper
   "Positional arguments: nonce, env file (or empty), directory (or empty),
-   then the program's argv. Before exec it checks the directory and that the
-   program exists: a path must be an executable file, and a bare name must
-   name one in a PATH directory (searched by hand: command -v answers a
-   builtin such as echo with its bare name, while exec runs the file on
-   PATH). A failure prints the nonce line and a message on stderr and exits
-   127. A program cannot print the nonce first, so that pair never comes
-   from the program itself."
-  (str "fail() { printf '%s\\n%s\\n' \"$n\" \"$1\" >&2; exit 127; }; "
-       "n=$1 f=$2 d=$3; shift 3; "
-       "if [ -n \"$f\" ]; then . \"$f\" || fail \"cannot load the environment\"; rm -f \"$f\"; fi; "
-       "if [ -n \"$d\" ]; then cd \"$d\" 2>/dev/null || fail \"chdir $d: cannot change directory\"; fi; "
+   then the program's argv. It changes directory first, then sources and
+   deletes the env file (rm by absolute path, so an :env PATH cannot hide
+   it), then checks that the program exists: a path must be an executable
+   file, and a bare name must name one in a directory of PATH as the child
+   will see it (searched by hand: command -v answers a builtin such as echo
+   with its bare name, while exec runs the file on PATH). Its own variables
+   all start with reserved-prefix, which no :env key may, so the child sees
+   exactly the caller's values and they cannot steer the script. A failure
+   prints the nonce line and a message on stderr and exits 127. A program
+   cannot print the nonce first, so that pair never comes from the program
+   itself."
+  (str "__attractor_fail() { printf '%s\\n%s\\n' \"$__attractor_n\" \"$1\" >&2; exit 127; }; "
+       "__attractor_n=$1 __attractor_f=$2 __attractor_d=$3; shift 3; "
+       "if [ -n \"$__attractor_d\" ]; then cd \"$__attractor_d\" 2>/dev/null "
+       "|| __attractor_fail \"chdir $__attractor_d: cannot change directory\"; fi; "
+       "if [ -n \"$__attractor_f\" ]; then . \"$__attractor_f\" "
+       "|| __attractor_fail \"cannot load the environment\"; /bin/rm -f \"$__attractor_f\"; fi; "
        "case $1 in "
-       "*/*) { [ -f \"$1\" ] && [ -x \"$1\" ]; } || fail \"$1: no such executable file\" ;; "
-       "*) p=; o=$IFS; IFS=:; set -f; "
-       "for x in $PATH; do "
-       "if [ -f \"${x:-.}/$1\" ] && [ -x \"${x:-.}/$1\" ]; then p=1; break; fi; done; "
-       "set +f; IFS=$o; "
-       "[ -n \"$p\" ] || fail \"$1: executable file not found in \\$PATH\" ;; "
+       "*/*) { [ -f \"$1\" ] && [ -x \"$1\" ]; } || __attractor_fail \"$1: no such executable file\" ;; "
+       "*) __attractor_p=; __attractor_o=$IFS; IFS=:; set -f; "
+       "for __attractor_x in $PATH; do "
+       "if [ -f \"${__attractor_x:-.}/$1\" ] && [ -x \"${__attractor_x:-.}/$1\" ]; then __attractor_p=1; break; fi; done; "
+       "set +f; IFS=$__attractor_o; "
+       "[ -n \"$__attractor_p\" ] || __attractor_fail \"$1: executable file not found in \\$PATH\" ;; "
        "esac; "
        "exec \"$@\""))
 
@@ -83,7 +94,9 @@
 (defn- env-file-text [env-map]
   (doseq [k (keys env-map)]
     (when-not (re-matches #"[A-Za-z_][A-Za-z0-9_]*" (str k))
-      (throw (ex-info (str "invalid environment variable name: " k) {:name k}))))
+      (throw (ex-info (str "invalid environment variable name: " k) {:name k})))
+    (when (str/starts-with? (str k) reserved-prefix)
+      (throw (ex-info (str "reserved environment variable name: " k) {:name k}))))
   (apply str (for [[k v] env-map] (str "export " k "=" (quote-shell v) "\n"))))
 
 (defn- env-file!
@@ -95,7 +108,8 @@
         path (str/trim (:out r))]
     (when-not (and (= 0 (:exit r)) (seq path))
       (throw (start-failed (str "cannot create a temp file: " (str/trim (:err r))) nil)))
-    (spit path text)
+    (try (spit path text)
+         (catch Object e (os/delete-tree path) (throw e)))
     path))
 
 (defn- shell-dir
@@ -105,7 +119,7 @@
   (if (or (str/starts-with? dir "/") (str/starts-with? dir "./")) dir (str "./" dir)))
 
 (defn- exec-wrapped [opts args]
-  (let [nonce (str "attractor-proc-" (random-uuid))
+  (let [nonce (str "attractor-proc-" (re-find #"[0-9a-f-]{36}" (str (random-uuid))))
         env-map (:env opts)
         file (when (seq env-map) (env-file! env-map))]
     (try
@@ -115,7 +129,8 @@
                     (:in opts))
             marker (str nonce "\n")]
         (if (and (= 127 (:exit r)) (str/starts-with? (:err r) marker))
-          (throw (start-failed (str/trim (subs (:err r) (count marker))) nil))
+          (let [message (str/trim (subs (:err r) (count marker)))]
+            (throw (start-failed message (ex-info message {:exit 127 :err (:err r)}))))
           r))
       (finally
         (when file (os/delete-tree file))))))
