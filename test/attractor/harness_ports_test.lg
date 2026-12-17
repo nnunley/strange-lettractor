@@ -1,0 +1,11 @@
+(ns attractor.harness-ports-test
+  (:require [clojure.test :refer [deftest is]]
+            [harness.ports :as ports]))
+
+;; Outgoing connections take ports from the OS ephemeral range, so a fixture
+;; listening there can find its port already held: Linux 32768-60999,
+;; macOS 49152-65535.
+(deftest fixture-ports-avoid-ephemeral-ranges
+  (dotimes [_ 2000]
+    (let [port (ports/fixture-port)]
+      (is (<= 1024 port 32767) (str port)))))
