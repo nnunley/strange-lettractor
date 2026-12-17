@@ -1,7 +1,10 @@
 (ns attractor.rt.impl.lg.fs
   "let-go file system implementation behind attractor.rt.fs."
-  (:refer-clojure :exclude [slurp])
-  (:require [clojure.string :as str] [io :as io] [os :as os]))
+  (:refer-clojure :exclude [slurp spit])
+  (:require [clojure.string :as str]
+            [io :as io]
+            [os :as os]
+            [attractor.rt.impl.portable.text :as portable-text]))
 
 (def id :lg)
 
@@ -22,3 +25,62 @@
   "Contents of the file at path as a string."
   [path]
   (io/slurp path))
+
+(defn spit
+  "Writes s to path, replacing the file; with :append true, appends."
+  [path s & {:keys [append]}]
+  (if append
+    (let [writer (io/open path :append)]
+      (try (io/write! writer (str s))
+           (finally (io/close! writer))))
+    (io/spit path s)))
+
+(defn exists? [path] (io/file-exists? path))
+
+(defn mkdirs
+  "Creates dir and any missing parents (io/mkdir does both)."
+  [dir]
+  (io/mkdir dir))
+
+(defn delete [path] (io/delete-file path))
+
+(defn rename [from to] (os/rename from to))
+
+(defn ls [dir] (os/ls dir))
+
+(defn canonical-path [path] (os/canonical-path path))
+
+(defn temp-dir [] (os/temp-dir))
+
+(defn os-name [] (os/os-name))
+
+(defn arch [] (os/arch))
+
+(defn hostname [] (os/hostname))
+
+(def ^:private mod-time-pattern
+  ;; os/stat renders Go's time.String(): "2026-03-15 23:32:05.464240176 -0400 EDT".
+  ;; The fraction is trimmed of trailing zeros and absent when zero.
+  #"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))? ([+-])(\d{2})(\d{2})")
+
+(defn mod-time->epoch-ns
+  "Epoch nanoseconds of an os/stat :mod-time string, or nil if unparseable.
+   The zone offset is applied; the zone name is ignored."
+  [text]
+  (when-let [[_ y mo d h mi s frac sign oh om] (re-find mod-time-pattern (str text))]
+    (let [n parse-long
+          whole-ms (portable-text/utc-ms (n y) (n mo) (n d) (n h) (n mi) (n s))
+          fraction-ns (if frac (n (subs (str frac "000000000") 0 9)) 0)
+          offset-s (* (if (= sign "-") -1 1) (+ (* 3600 (n oh)) (* 60 (n om))))]
+      (when whole-ms
+        (+ (* (- (quot whole-ms 1000) offset-s) 1000000000) fraction-ns)))))
+
+(defn stat
+  "nil for a missing path, else {:name :size :dir? :mtime-ns}. No process is
+   spawned: :mtime-ns is parsed from os/stat's :mod-time string."
+  [path]
+  (when-let [st (os/stat path)]
+    {:name (:name st)
+     :size (:size st)
+     :dir? (:dir? st)
+     :mtime-ns (mod-time->epoch-ns (:mod-time st))}))
