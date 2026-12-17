@@ -1,5 +1,5 @@
 (ns attractor.hub
-  (:require [attractor.ids :as ids] [clojure.core :as core] [async :as async] [clojure.string :as str]
+  (:require [attractor.ids :as ids] [clojure.core :as core] [clojure.string :as str]
             [attractor.repair :as repair] [attractor.repair-worker :as repair-worker] [attractor.llm :as llm]
             [attractor.agent :as agent] [attractor.refiner :as refiner] [attractor.pipeline :as pipeline]
             [attractor.context :as context] [attractor.workflow :as workflow] [attractor.rt.env :as env]
@@ -804,7 +804,7 @@
                                           (catch :all _ nil))))))})))
               (deliver ready {:value true})
                 (loop []
-                  (let [packet (async/<! (:mailbox hub))]
+                  (let [packet (wait/take!! (:mailbox hub))]
                     (when-not packet (fail! :supervisor-stopped))
                     (when-not (= :hub/stop (:op (:request packet)))
                       (reply! packet (err/try* {:value (operation! hub (:request packet))}

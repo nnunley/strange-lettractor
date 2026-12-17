@@ -1,5 +1,5 @@
 (ns attractor.interviewer
-  (:require [clojure.string :as str] [clojure.core :as core] [async :as async]
+  (:require [clojure.string :as str] [clojure.core :as core]
             [attractor.rt.term :as rterm]
             [attractor.rt.error :as err]
             [attractor.rt.io :as rio]
@@ -182,7 +182,7 @@
           (let [line (read)]
             (if (nil? line)
               (wait/close! lines)
-              (do (async/>!! lines line) (recur)))))
+              (do (wait/put!! lines line) (recur)))))
         (catch :all _ (wait/close! lines))))
     lines))
 
@@ -201,7 +201,7 @@
       (cond (not= port lines) {:timeout true}
             (nil? value) {:eof true}
             :else {:line value}))
-    (let [value (async/<!! lines)]
+    (let [value (wait/take!! lines)]
       (if (nil? value) {:eof true} {:line value}))))
 
 (defn- console-answer [question input]

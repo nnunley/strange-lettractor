@@ -2,7 +2,7 @@
   "Streaming line frontend over attractor.console.session. One reader future
    owns stdin; the loop interleaves submitted lines with drained hub events.
    Works on any stream, so transcript tests drive it with scripted input."
-  (:require [clojure.string :as str] [clojure.core :as core] [async :as async] [attractor.rt.io :as rio]
+  (:require [clojure.string :as str] [clojure.core :as core] [attractor.rt.io :as rio]
             [attractor.rt.term :as rterm] [attractor.console.tui :as tui]
             [attractor.console.session :as session]
             [attractor.rt.error :as err]
@@ -31,9 +31,9 @@
                    (loop []
                      (let [text (read-line* )]
                        (if (nil? text)
-                         (async/>!! lines {:type :eof})
-                         (do (async/>!! lines {:type :line :text text}) (recur)))))
-                   (catch :all e (async/>!! lines {:type :eof :error (str e)}))))]
+                         (wait/put!! lines {:type :eof})
+                         (do (wait/put!! lines {:type :line :text text}) (recur)))))
+                   (catch :all e (wait/put!! lines {:type :eof :error (str e)}))))]
     (emit! out (:lines (session/handle! console {:type :line :text "/help"})))
     (show-prompt prompt)
     (loop []
