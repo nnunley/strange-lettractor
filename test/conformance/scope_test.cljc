@@ -47,13 +47,18 @@
     (is (= :cancelled (wait/deref grandchild 1000 :none)))))
 
 (deftest cancelled-is-sticky
-  (is (= [false true true true]
-         (in-cancelled-scope
-           (fn []
-             (let [before (scope/cancelled?)]
-               (sleep-outcome 5000)
-               [before (scope/cancelled?) (scope/cancelled?)
-                (do (sleep-outcome 10) (scope/cancelled?))]))))))
+  ;; The first read happens before the test thread may close the scope.
+  (let [scope (scope/open) read-before (promise) out (promise)]
+    (try
+      (scope/future
+        (let [before (scope/cancelled?)]
+          (deliver read-before true)
+          (sleep-outcome 5000)
+          (deliver out [before (scope/cancelled?) (scope/cancelled?)
+                        (do (sleep-outcome 10) (scope/cancelled?))])))
+      (wait/deref read-before 3000 :none)
+      (finally (scope/close! scope 0)))
+    (is (= [false true true true] (wait/deref out 3000 :none)))))
 
 (deftest sleep-throws-cancelled
   (is (= :cancelled (in-cancelled-scope

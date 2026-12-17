@@ -36,10 +36,10 @@
       (is (= :v v))
       (is (identical? ch port))
       (is (< ms 1500))))
-  (let [ch (wait/chan 1) t (wait/timeout 100)
-        [[v port] ms] (elapsed-ms #(wait/alts! [ch t]))]
+  (let [ch (wait/chan 1) t (atom nil)
+        [[v port] ms] (elapsed-ms #(wait/alts! [ch (reset! t (wait/timeout 100))]))]
     (is (nil? v))
-    (is (identical? t port))
+    (is (identical? @t port))
     (is (<= 80 ms))
     (is (< ms 2000))))
 
