@@ -44,7 +44,22 @@
         (recur end (conj out (mapv vec (partition 2 tokens)))))
       out)))
 
+(defn- front-files [] (filter front-path? (source-files)))
+
+(defn- portable-files []
+  (filter #(str/starts-with? % "attractor/rt/impl/portable/") (source-files)))
+
+(deftest file-sets-are-not-empty
+  ;; Every lint below passes vacuously over an empty file set (fs/ls-tree
+  ;; returns nothing when listing fails), so pin that each set is populated.
+  (is (seq (source-files)) "no source files under src/")
+  (is (seq (front-files)) "no fronts found")
+  (is (seq (portable-files)) "no portable implementations found")
+  (is (seq (mapcat #(conditional-clauses (text %)) (front-files)))
+      "no reader-conditional clause found in any front"))
+
 (deftest reader-conditionals-only-in-fronts
+  (is (seq (source-files)))
   (let [offenders (for [relative (source-files)
                         :when (and (not (front-path? relative))
                                    (str/includes? (code-only (text relative)) "#?"))]
@@ -86,14 +101,16 @@
          (str relative " calls a let-go clojure.core extra"))])))
 
 (deftest front-clauses-ordered-and-known
-  (is (empty? (mapcat #(front-problems % (text %)) (filter front-path? (source-files))))))
+  (is (seq (mapcat #(conditional-clauses (text %)) (front-files))))
+  (is (empty? (mapcat #(front-problems % (text %)) (front-files)))))
 
 (deftest default-clause-names-only-portable
-  (is (empty? (mapcat #(front-problems % (text %)) (filter front-path? (source-files))))))
+  (is (seq (mapcat #(conditional-clauses (text %)) (front-files))))
+  (is (empty? (mapcat #(front-problems % (text %)) (front-files)))))
 
 (deftest portable-impls-are-host-free
-  (is (empty? (mapcat #(portable-problems % (text %))
-                      (filter #(str/starts-with? % "attractor/rt/impl/portable/") (source-files))))))
+  (is (seq (portable-files)))
+  (is (empty? (mapcat #(portable-problems % (text %)) (portable-files)))))
 
 (deftest lint-helpers-detect-violations
   (testing "a header before the ns form does not hide host requires"
