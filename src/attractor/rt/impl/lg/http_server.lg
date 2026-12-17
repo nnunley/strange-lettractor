@@ -1,0 +1,42 @@
+(ns attractor.rt.impl.lg.http-server
+  "let-go implementation behind attractor.rt.http-server: let-go's native
+   http/start and http/wait, run in a scope/future that opens the server's own
+   scope. http/start binds at once and serves on goroutines of that scope, and
+   the native stops the server when the scope is cancelled, so stop! is a
+   scope close and an enclosing scope's close reaches the server as well.
+   Natives are called through their vars, never captured, so tests that
+   redefine them still intercept them."
+  (:require [http :as http]
+            [attractor.rt.scope :as scope]))
+
+(def id :lg)
+
+(def ^:private stop-timeout-ms
+  "Upper bound on stop!'s wait for the server's goroutines. The native drains
+   for up to 5 s before closing connections outright."
+  10000)
+
+(defn start! [handler {:keys [host port]}]
+  (when-not (integer? port)
+    (throw (ex-info (str "HTTP server needs an integer :port, got " (pr-str port))
+                    {:category :configuration_error})))
+  (let [started (promise) stopped (promise)]
+    (scope/future
+      (let [own (scope/open)]
+        (try
+          (let [server (http/start handler (str (or host "") ":" port))]
+            (deliver started {:scope own :port (:port server)})
+            (deliver stopped (try (http/wait server) nil (catch Object e e))))
+          (catch Object e
+            (scope/close! own 0)
+            (deliver started {:error e})
+            (deliver stopped e)))))
+    (let [{:keys [error] own :scope bound :port} @started]
+      (when error (throw error))
+      {:port bound
+       :stop! (fn [] (scope/close! own stop-timeout-ms) nil)
+       :stopped stopped})))
+
+(defn wait [handle]
+  (when-let [e @(:stopped handle)]
+    (throw e)))

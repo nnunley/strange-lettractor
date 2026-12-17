@@ -14,7 +14,7 @@
   "Capability fronts. Each later task appends the front it creates."
   '[attractor.rt.fs attractor.rt.error attractor.rt.text attractor.rt.math
     attractor.rt.env attractor.rt.proc attractor.rt.io attractor.rt.json
-    attractor.rt.scope attractor.rt.wait attractor.rt.http])
+    attractor.rt.scope attractor.rt.wait attractor.rt.http attractor.rt.http-server])
 
 (def feature-order [:lg :jolt :jank :clj :default])
 (def ^:private feature-position (zipmap feature-order (range)))
